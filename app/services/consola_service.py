@@ -1,7 +1,10 @@
+
+
 """
 Sharur SAIC - app/services/consola_service.py
 
 Consola manual interactiva (Modo PoC).
+Guarda la evidencia física en disco y audita cada acción.
 """
 
 import re
@@ -10,6 +13,8 @@ import shutil
 import subprocess
 import time
 import sys
+import os
+from datetime import datetime
 from dataclasses import dataclass
 from typing import List, Optional
 
@@ -37,6 +42,7 @@ class ResultadoComandoConsola:
 
 
 def _contiene_patron_prohibido(comando_str: str) -> Optional[str]:
+    """Busca inyecciones de shell o comandos destructivos."""
     for patron in settings.CONSOLE_BANNED_PATTERNS:
         if re.search(patron, comando_str):
             return f"El comando contiene un patrón prohibido: {patron}"
@@ -51,6 +57,7 @@ def ejecutar_comando_consola(
     comando_str: str,
 ) -> ResultadoComandoConsola:
     
+    # 1. Validar inyecciones y comandos destructivos
     motivo_bloqueo = _contiene_patron_prohibido(comando_str)
     if motivo_bloqueo:
         auditoria_service.registrar_evento(
@@ -63,6 +70,7 @@ def ejecutar_comando_consola(
             status="comando_prohibido", motivo_rechazo=motivo_bloqueo
         )
 
+    # 2. Parsear de forma segura
     try:
         tokens = shlex.split(comando_str)
     except ValueError as e:
@@ -74,6 +82,7 @@ def ejecutar_comando_consola(
     binario = tokens[0]
     argumentos = tokens[1:]
 
+    # 3. Validar lista negra de binarios
     if binario in settings.CONSOLE_BANNED_BINARIES:
         auditoria_service.registrar_evento(
             db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_RECHAZADA_GATING,
@@ -85,7 +94,7 @@ def ejecutar_comando_consola(
             status="comando_prohibido", motivo_rechazo="binario_en_lista_negra"
         )
 
-    # Validar target
+    # 4. Validar Target
     ips_en_comando = re.findall(r'\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b', comando_str)
     if not ips_en_comando and target_ip not in comando_str:
         return ResultadoComandoConsola(
@@ -94,6 +103,11 @@ def ejecutar_comando_consola(
         )
     for ip in ips_en_comando:
         if ip != target_ip:
+            auditoria_service.registrar_evento(
+                db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_RECHAZADA_GATING,
+                descripcion=f"Consola: intento de atacar IP no autorizada ({ip}).",
+                actor_username=username, detalle={"comando": comando_str}
+            )
             return ResultadoComandoConsola(
                 ejecutado=False, binario=binario, argumentos=argumentos,
                 status="target_invalido", motivo_rechazo=f"Intento de atacar a {ip}. Tu target es {target_ip}."
@@ -102,28 +116,39 @@ def ejecutar_comando_consola(
     if not shutil.which(binario):
         return ResultadoComandoConsola(False, binario, argumentos, status="error", stderr=f"Binario '{binario}' no instalado.")
 
-    # Ejecución interactiva (permite nc, msfconsole, etc.)
+    # 5. Ejecución interactiva capturando salida
     print(f"\n[Ejecutando: {comando_str}]")
     print("[Presioná Ctrl+C para abortar el comando, o 'exit' si es una shell interactiva]")
     
     inicio = time.time()
     status = "ok"
+    stdout_capturado = []
     
     try:
-        # Usamos Popen para que herede la terminal (stdin/stdout/stderr directos)
+        # Usamos Popen para mantener el proceso vivo e interactivo
         proceso = subprocess.Popen(
             [binario, *argumentos],
             stdin=sys.stdin,
-            stdout=sys.stdout,
-            stderr=sys.stderr
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, # Unificamos errores en stdout para capturarlos
+            text=True,
+            bufsize=1 # Line buffered
         )
-        proceso.wait() # Espera a que termine
         
+        # Leemos la salida en tiempo real y la guardamos
+        while True:
+            linea = proceso.stdout.readline()
+            if not linea and proceso.poll() is not None:
+                break
+            if linea:
+                print(linea, end="") # Mostramos en pantalla
+                stdout_capturado.append(linea) # Guardamos en memoria
+                
+        proceso.wait()
         if proceso.returncode != 0:
             status = "error"
             
     except KeyboardInterrupt:
-        # Si el usuario aprieta Ctrl+C, matamos el proceso hijo y seguimos vivos
         print("\n[!] Comando abortado por el operador (Ctrl+C).")
         try:
             proceso.terminate()
@@ -137,18 +162,47 @@ def ejecutar_comando_consola(
         print(f"\n[!] Error al ejecutar: {exc}")
 
     duracion = time.time() - inicio
-    # Al usar salida interactiva, no capturamos el stdout para el hash,
-    # pero dejamos constancia del comando ejecutado en la auditoría.
-    evidencia_hash = sha256_of_text(comando_str + str(duracion))
+    stdout = "".join(stdout_capturado)
+    stderr = "" # Al unificar stdout y stderr, dejamos este vacío
+    evidencia_hash = sha256_of_text(stdout)
+    
+    # --- D-06: GUARDAR EVIDENCIA FÍSICA EN DISCO ---
+    dir_evidencia = os.path.join(settings.EVIDENCE_STORAGE_DIR, f"caso_{caso_id}")
+    os.makedirs(dir_evidencia, exist_ok=True)
+    
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    nombre_archivo = f"consola_{binario}_{timestamp}.txt"
+    ruta_archivo = os.path.join(dir_evidencia, nombre_archivo)
+    
+    with open(ruta_archivo, "w", encoding="utf-8") as f:
+        f.write(f"=== REGISTRO DE CONSOLA SHARUR ===\n")
+        f.write(f"Fecha: {datetime.now().isoformat()}\n")
+        f.write(f"Caso ID: {caso_id}\n")
+        f.write(f"Operador: {username}\n")
+        f.write(f"Target: {target_ip}\n")
+        f.write(f"Comando: {comando_str}\n")
+        f.write(f"Hash SHA-256 de esta salida: {evidencia_hash}\n")
+        f.write("="*40 + "\n\n")
+        f.write("--- SALIDA UNIFICADA (STDOUT/STDERR) ---\n")
+        f.write(stdout + "\n")
+    # -----------------------------------------------
 
+    # 6. Auditoría
     auditoria_service.registrar_evento(
         db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_AUTORIZADA,
-        descripcion=f"Consola interactiva: '{comando_str}' finalizado (status={status}).",
+        descripcion=f"Consola: '{comando_str}' ejecutado (status={status}).",
         actor_username=username,
-        detalle={"binario": binario, "target": target_ip, "status": status, "evidencia_hash": evidencia_hash}
+        detalle={
+            "binario": binario, 
+            "target": target_ip, 
+            "status": status, 
+            "evidencia_hash": evidencia_hash,
+            "ruta_evidencia": ruta_archivo 
+        }
     )
 
     return ResultadoComandoConsola(
         ejecutado=True, binario=binario, argumentos=argumentos,
-        status=status, duracion_segundos=duracion, evidencia_hash=evidencia_hash
+        status=status, stdout=stdout, stderr=stderr, 
+        duracion_segundos=duracion, evidencia_hash=evidencia_hash
     )

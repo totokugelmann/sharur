@@ -31,7 +31,6 @@ def crear_caso(db: Session, datos: dict, creado_por: str) -> Caso:
         db.flush()
     except IntegrityError as e:
         db.rollback()
-        # Detectar si el conflicto fue por numero_causa o numero_oficio
         error_msg = str(e.orig)
         if "ix_casos_numero_causa" in error_msg:
             raise ValueError(f"Ya existe un caso con el expediente '{datos.get('numero_causa')}'.")
@@ -63,13 +62,18 @@ def _generar_reporte_final_hash(db: Session, caso: Caso) -> str:
         .order_by(EventoAuditoria.secuencia.asc())
         .all()
     )
+    
+    # D-09: Guardamos el timestamp exacto como string para que sea
+    # reproducible en el futuro al verificar el hash.
+    fecha_cierre_exacta = caso.cerrado_en.isoformat() if caso.cerrado_en else utc_now().isoformat()
+    
     resumen = {
         "caso_id": caso.id,
         "numero_causa": caso.numero_causa,
         "numero_oficio": caso.numero_oficio,
         "total_eventos": len(eventos),
         "ultimo_hash_evento": eventos[-1].hash_evento if eventos else None,
-        "cerrado_en": utc_now().isoformat(),
+        "cerrado_en": fecha_cierre_exacta,
     }
     return sha256_of_text(json.dumps(resumen, sort_keys=True))
 
@@ -85,14 +89,13 @@ def cerrar_caso(
     que el cierre es directo: se registra el evento y se calcula el
     hash del reporte final.
     """
-    if caso.estado != EstadoCaso.ABIERTO:
-        raise ValueError("El caso ya está cerrado y no puede modificarse.")
-
+    # 1. Asignamos los datos de cierre (incluida la fecha exacta)
     caso.motivo_cierre = motivo_cierre
     caso.cerrado_por = cerrado_por
     caso.cerrado_en = utc_now()
     caso.estado = EstadoCaso.CERRADO_MANUAL
 
+    # 2. Registramos el evento en la auditoría
     auditoria_service.registrar_evento(
         db,
         caso_id=caso.id,
@@ -102,6 +105,7 @@ def cerrar_caso(
         detalle={"motivo": motivo_cierre},
     )
 
+    # 3. Generamos el hash (que ahora incluye la fecha asignada arriba)
     caso.hash_reporte_final = _generar_reporte_final_hash(db, caso)
     db.flush()
 

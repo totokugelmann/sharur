@@ -29,7 +29,6 @@ from app.models.base import Base, SessionLocal, engine
 
 # Crea las tablas faltantes al arrancar.
 # MVP: sin Alembic. Reemplazar por migraciones formales en producción.
-Base.metadata.create_all(bind=engine)
 
 _settings = get_settings()
 

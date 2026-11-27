@@ -17,7 +17,7 @@ encadenado y verificacion.
 
 import enum
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.utils import utc_now
@@ -45,6 +45,13 @@ class TipoEvento(str, enum.Enum):
 
 class EventoAuditoria(Base):
     __tablename__ = "eventos_auditoria"
+
+    # ── D-03: Restricción de unicidad ─────────────────────────────
+    # Evita que dos procesos concurrentes (ej. 10 escritores) guarden
+    # la misma secuencia para el mismo caso.
+    __table_args__ = (
+        UniqueConstraint('caso_id', 'secuencia', name='uq_auditoria_caso_secuencia'),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
 

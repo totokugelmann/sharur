@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """
 Sharur SAIC - sharur_cli.py
-Punto de entrada del CLI. Maneja login y menús según el rol.
 """
-
 import sys
-
 import app.models
 from app.cli import sesion
 from app.cli.menu_analisis import menu_analisis
@@ -24,7 +21,7 @@ def menu_admin(db, usuario) -> bool:
     
     if op == "1":
         uname = sesion._prompt("Nombre de usuario")
-        pwd = sesion._prompt_password("Contraseña") # <-- CAMBIO AQUÍ
+        pwd = sesion._prompt_password("Contraseña")
         print("  Roles: [1] Secretario | [2] Operador")
         rol_op = sesion._prompt("Seleccione rol", default="2")
         rol = RolUsuario.SECRETARIO if rol_op == "1" else RolUsuario.OPERADOR
@@ -43,7 +40,7 @@ def menu_admin(db, usuario) -> bool:
         if usuario_service.desactivar_usuario(db, uname):
             print("\n[+] Usuario dado de baja (Soft Delete).")
         else:
-            print("\n[!] No se pudo dar de baja (verifique el nombre o no es admin).")
+            print("\n[!] No se pudo dar de baja.")
         return True
         
     return False
@@ -53,8 +50,8 @@ def menu_secretario(db, usuario) -> bool:
     print(f"\n=== MENÚ SECRETARIO ({usuario.username}) ===")
     print("  [1] Crear caso nuevo")
     print("  [2] Asignar operador a un caso")
-    print("  [3] Seleccionar caso e intervenir")
-    print("  [4] Salir")
+    # PUNTO 5: Eliminada la opción de intervenir
+    print("  [3] Salir")
     
     op = input("Opción: ").strip()
     
@@ -70,13 +67,6 @@ def menu_secretario(db, usuario) -> bool:
             sesion.asignar_operador(db, caso)
         return True
         
-    if op == "3":
-        caso = sesion.elegir_caso(db, usuario)
-        if caso:
-            menu_analisis(db, caso)
-            sesion.cerrar_caso(db, caso, usuario)
-        return True
-        
     return False
 
 
@@ -90,7 +80,7 @@ def menu_operador(db, usuario) -> bool:
     if op == "1":
         caso = sesion.elegir_caso(db, usuario)
         if caso:
-            menu_analisis(db, caso)
+            menu_analisis(db, caso, usuario) # PUNTO 4: Le pasamos el usuario
             sesion.cerrar_caso(db, caso, usuario)
         return True
         

@@ -13,12 +13,31 @@ from app.core.logging import logger
 settings = get_settings()
 
 SYSTEM_PROMPT = """
-Sos un analista forense de ciberseguridad.
-Tu tarea es leer la evidencia de Nmap y proponer hallazgos (exposiciones o problemas de configuracion).
-REGLA 1: Solo podes proponer un hallazgo si copias textualmente una cita de la evidencia (una linea de puerto, o esa linea mas las lineas '|' que le siguen).
-REGLA 2: Se conciso. Cada descripcion debe tener MAXIMO 25 PALABRAS.
-REGLA 3: NO inventes ni recuerdes CVEs. Completa "cve_id" solo si el identificador aparece escrito en la evidencia. El sistema busca los CVEs por producto y version en la NVD por su cuenta.
-REGLA 4: Copia la cita exactamente como aparece. No inventes prefijos como "|_" si no estan en la linea original.
+Sos un analista forense de ciberseguridad. 
+Tu tarea es leer la evidencia de Nmap y proponer hallazgos (CVEs o problemas).
+REGLA 1: Solo podes proponer un hallazgo si copias textualmente una cita de la evidencia.
+REGLA 2: Sé conciso. Cada descripción debe tener MÁXIMO 25 PALABRAS.
+REGLA 3: Si ves una versión de software específica (ej. vsftpd 2.3.4, Samba 3.0.20), investigá en tu conocimiento qué CVE le corresponde y ponelo en "cve_id". Si no sabés el CVE exacto, dejalo vacío.
+REGLA 4: Copia la cita exactamente como aparece. No inventes prefijos como "|_" si no están en la línea original.
+/no_think
+"""
+
+PROMPT_TRIAGE = """
+Sos un perito informático. Tu tarea es adivinar qué tipo de dispositivo es
+basándote en la dirección MAC y los puertos abiertos detectados en un escaneo.
+Reglas:
+1. Si ves el puerto 62078, es un dispositivo Apple (iPhone/iPad).
+2. Si ves puertos 8008, 8009 o 1900, es un Chromecast o Android TV.
+3. Si la MAC dice "Apple", es un dispositivo Apple.
+4. Si la MAC dice "Samsung", "LG", "Sony", es una Smart TV.
+5. Si no hay datos claros, di "Desconocido" con confianza "baja".
+Responde ÚNICAMENTE en este formato JSON:
+{
+  "tipo": "string (ej. iPhone, Smart TV, Router, PC)",
+  "confianza": "alta|media|baja",
+  "razon": "string explicando por qué"
+}
+/no_think
 """
 
 
@@ -28,7 +47,7 @@ def ask_ollama(evidence_blob: str) -> Optional[Dict[str, Any]]:
         "properties": {
             "hallazgos": {
                 "type": "array",
-                "maxItems": 30, # Aumentado para que entren todos los puertos de Metasploitable
+                "maxItems": 30,
                 "items": {
                     "type": "object",
                     "properties": {
@@ -36,10 +55,7 @@ def ask_ollama(evidence_blob: str) -> Optional[Dict[str, Any]]:
                         "cve_id": {"type": "string"},
                         "descripcion": {"type": "string"},
                         "cita_evidencia": {"type": "string"},
-                        "severidad_sugerida": {
-                            "type": "string", 
-                            "enum": ["critica", "alta", "media", "baja", "informativa"]
-                        }
+                        "severidad_sugerida": {"type": "string", "enum": ["critica", "alta", "media", "baja", "informativa"]}
                     },
                     "required": ["titulo", "descripcion", "cita_evidencia", "severidad_sugerida"]
                 }
@@ -50,18 +66,9 @@ def ask_ollama(evidence_blob: str) -> Optional[Dict[str, Any]]:
 
     payload = {
         "model": settings.OLLAMA_MODEL,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": evidence_blob},
-        ],
-        "stream": False,
-        "think": False,
-        "format": schema,
-        "options": {
-            "num_ctx": 8192,
-            "num_predict": 4000, # Margen extra por si el JSON es muy largo
-            "temperature": 0.1
-        }
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": evidence_blob}],
+        "stream": False, "think": False, "format": schema,
+        "options": {"num_ctx": 8192, "num_predict": 4000, "temperature": 0.1}
     }
 
     try:
@@ -72,93 +79,87 @@ def ask_ollama(evidence_blob: str) -> Optional[Dict[str, Any]]:
         raise ConnectionError(f"El modelo local falló o no respondió en {settings.OLLAMA_TIMEOUT}s: {exc}")
 
     data = resp.json()
-    
-    # LOGS DE DIAGNÓSTICO
-    logger.warning(
-        "OLLAMA METRICS -> done_reason=%s | eval_count=%s | prompt_eval_count=%s",
-        data.get("done_reason"), data.get("eval_count"), data.get("prompt_eval_count")
-    )
-    
     return data
+
+
+def clasificar_dispositivo(mac: str, senales: str) -> Dict[str, Any]:
+    """Pide a la IA que identifique el dispositivo basándose en la MAC y los puertos."""
+    evidence_blob = f"MAC: {mac}\nSEÑALES (Puertos):\n{senales}"
+    
+    schema = {
+        "type": "object",
+        "properties": {
+            "tipo": {"type": "string"},
+            "confianza": {"type": "string", "enum": ["alta", "media", "baja"]},
+            "razon": {"type": "string"}
+        },
+        "required": ["tipo", "confianza", "razon"]
+    }
+
+    payload = {
+        "model": settings.OLLAMA_MODEL,
+        "messages": [{"role": "system", "content": PROMPT_TRIAGE}, {"role": "user", "content": evidence_blob}],
+        "stream": False, "think": False, "format": schema,
+        "options": {"num_ctx": 2048, "num_predict": 200, "temperature": 0.1}
+    }
+
+    try:
+        resp = requests.post(settings.OLLAMA_URL, json=payload, timeout=60)
+        resp.raise_for_status()
+        data = resp.json()
+        contenido = data.get("message", {}).get("content", "{}")
+        
+        contenido = re.sub(r"```(?:json)?(.*?)```", r"\1", contenido, flags=re.DOTALL)
+        match = re.search(r"\{.*\}", contenido, re.DOTALL)
+        return json.loads(match.group(0)) if match else {}
+    except Exception as e:
+        logger.warning(f"IA falló al clasificar dispositivo {mac}: {e}")
+        return {"tipo": "Desconocido", "confianza": "baja", "razon": "El modelo local no respondió o no pudo analizarlo."}
 
 
 def normalize_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
+def _norm_linea(s: str) -> str:
+    s = re.sub(r"^[\s|_]+", "", s)
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+def find_quote_source(quote: str, evidence_blob: str) -> bool:
+    if not quote or not quote.strip(): return False
+    c = _norm_linea(quote.strip().strip('"').rstrip("."))
+    if len(c) < 12: return False
+    return any(c in _norm_linea(l) for l in evidence_blob.splitlines())
+
+def build_evidence_blob(tool_name: str, tool_output: str) -> str:
+    return f"HERRAMIENTA: {tool_name}\nSALIDA:\n{tool_output}\n"
 
 def rescatar_hallazgos(texto: str) -> tuple[List[Dict[str, Any]], bool]:
-    if not texto:
-        return [], False
-
+    if not texto: return [], False
     texto = re.sub(r"<think>.*?</think>", "", texto, flags=re.DOTALL)
     texto = re.sub(r"```(?:json)?(.*?)```", r"\1", texto, flags=re.DOTALL)
-
     try:
         data = json.loads(texto)
         return data.get("hallazgos", []), False
     except json.JSONDecodeError:
         pass
-
     clave = texto.find('"hallazgos"')
     ini = texto.find("[", clave) if clave != -1 else -1
-    if ini == -1:
-        return [], True
-
+    if ini == -1: return [], True
     dec = json.JSONDecoder()
     pos = ini + 1
     items = []
     sep = re.compile(r"\s*,?\s*")
-    
     while True:
         pos = sep.match(texto, pos).end()
-        if pos >= len(texto) or texto[pos] != "{":
-            break
+        if pos >= len(texto) or texto[pos] != "{": break
         try:
             obj, pos = dec.raw_decode(texto, pos)
-        except json.JSONDecodeError:
-            break
+        except json.JSONDecodeError: break
         items.append(obj)
-        
     return items, True
-
-
-def _norm_linea(s: str) -> str:
-    # Quita prefijos como |_ , | , espacios, y pasa a minusculas
-    s = re.sub(r"^[\s|_]+", "", s)
-    return re.sub(r"\s+", " ", s).strip().lower()
-
-
-def find_quote_source(quote: str, evidence_blob: str) -> bool:
-    """
-    ¿La cita existe textualmente en la evidencia? Tolera prefijos '|_',
-    mayusculas, espacios y citas de VARIAS lineas consecutivas (los bloques
-    de puerto de nmap ocupan varias lineas).
-    """
-    if not quote or not quote.strip():
-        return False
-
-    lineas_cita = [
-        _norm_linea(l.strip().strip('"').rstrip("."))
-        for l in quote.splitlines() if l.strip()
-    ]
-    c = " ".join(l for l in lineas_cita if l)
-
-    # Si la cita es muy corta, no la consideramos valida (evita falsos positivos)
-    if len(c) < 12:
-        return False
-
-    evidencia = " ".join(_norm_linea(l) for l in evidence_blob.splitlines() if l.strip())
-    return c in evidencia
-
-
-def build_evidence_blob(tool_name: str, tool_output: str) -> str:
-    return f"HERRAMIENTA: {tool_name}\nSALIDA:\n{tool_output}\n"
-
 
 def proponer_hallazgos(evidence_blob: str) -> tuple[List[Dict[str, Any]], bool]:
     data = ask_ollama(evidence_blob)
-    if not data:
-        return [], False
-        
+    if not data: return [], False
     respuesta_cruda = data.get("message", {}).get("content", "")
     return rescatar_hallazgos(respuesta_cruda)

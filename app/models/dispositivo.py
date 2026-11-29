@@ -1,27 +1,15 @@
-"""
-Sharur SAIC - app/models/dispositivo.py
-"""
-
 import enum
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, String, Text
+from sqlalchemy import DateTime, Enum, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.utils import utc_now
 from app.models.base import Base
 
 
-class TipoDispositivo(str, enum.Enum):
-    HOST_RED = "host_red"
-    API_BACKEND = "api_backend"
-    DISPOSITIVO_MOVIL = "dispositivo_movil"
-    OTRO = "otro"
-
-
 class EstadoDispositivo(str, enum.Enum):
-    PENDIENTE = "pendiente"
-    AUTORIZADO_ACTIVO = "autorizado_activo"
-    OBJETIVO_CUMPLIDO = "objetivo_cumplido"
-    EXCLUIDO = "excluido"
+    PENDIENTE = "pendiente"      # Detectado, esperando triage
+    OBJETIVO = "objetivo"        # Autorizado para escaneo/consola
+    DESCARTADO = "descartado"    # Rechazado por el operador
 
 
 class Dispositivo(Base):
@@ -29,39 +17,16 @@ class Dispositivo(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     orden_id: Mapped[int] = mapped_column(ForeignKey("ordenes.id"), index=True)
-
-    tipo: Mapped[TipoDispositivo] = mapped_column(Enum(TipoDispositivo))
-
+    
     identificador: Mapped[str] = mapped_column(String(512), index=True)
-    identificador_normalizado: Mapped[str] = mapped_column(String(512), index=True)
-    rango_red_autorizado: Mapped[str] = mapped_column(String(128), nullable=True)
-    descripcion: Mapped[str] = mapped_column(Text, nullable=True)
-    sub_alcance_datos: Mapped[str] = mapped_column(Text)
-
-    estado: Mapped[EstadoDispositivo] = mapped_column(
-        Enum(EstadoDispositivo), default=EstadoDispositivo.PENDIENTE, nullable=False
-    )
-
-    es_hallazgo_casual: Mapped[bool] = mapped_column(Boolean, default=False)
-    hallazgo_casual_origen_dispositivo_id: Mapped[int] = mapped_column(
-        ForeignKey("dispositivos.id"), nullable=True
-    )
-    hallazgo_casual_aprobado_por: Mapped[str] = mapped_column(String(256), nullable=True)
-    hallazgo_casual_fecha_aprobacion: Mapped["DateTime"] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-
+    mac: Mapped[str] = mapped_column(String(128), nullable=True)
+    senales: Mapped[str] = mapped_column(Text, nullable=True)
+    
+    estado: Mapped[EstadoDispositivo] = mapped_column(Enum(EstadoDispositivo), default=EstadoDispositivo.PENDIENTE)
+    motivo_descarte: Mapped[str] = mapped_column(Text, nullable=True)
+    
     creado_en: Mapped["DateTime"] = mapped_column(DateTime(timezone=True), default=utc_now)
 
-    cese_ejecutado: Mapped[bool] = mapped_column(Boolean, default=False)
-    cese_fecha: Mapped["DateTime"] = mapped_column(DateTime(timezone=True), nullable=True)
-    cese_ejecutado_por: Mapped[str] = mapped_column(String(128), nullable=True)
-    cese_hash_verificacion: Mapped[str] = mapped_column(String(64), nullable=True)
-    cese_notas: Mapped[str] = mapped_column(Text, nullable=True)
-
+    # Relaciones
     orden: Mapped["Orden"] = relationship(back_populates="dispositivos")
-    
-    # Relación con Hallazgos (el modelo Notificacion fue eliminado)
-    hallazgos: Mapped[list["Hallazgo"]] = relationship(
-        back_populates="dispositivo", cascade="all, delete-orphan"
-    )
+    hallazgos: Mapped[list["Hallazgo"]] = relationship(back_populates="dispositivo", cascade="all, delete-orphan")

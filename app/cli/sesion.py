@@ -1,12 +1,13 @@
 """
 Sharur SAIC - app/cli/sesion.py
 """
+
 import getpass
 from sqlalchemy.orm import Session
 
 from app.models.caso import Caso
 from app.models.usuario import Usuario, RolUsuario, CasoOperador
-from app.services import caso_service, usuario_service, orden_service
+from app.services import caso_service, usuario_service, orden_service, reporte_service
 
 
 def _prompt(mensaje: str, obligatorio: bool = True, default: str = None) -> str:
@@ -86,7 +87,6 @@ def crear_caso(db: Session, usuario: Usuario) -> Caso | None:
             "juez_firmante": _prompt("Juez firmante"),
             "alcance": _prompt("Alcance descriptivo (Ej: Domicilio calle Falsa 123)"),
             "imputado_identificacion": _prompt("Identificación del imputado"),
-            # Pregunta unificada:
             "fundamento": _prompt("Fundamento legal de la medida (proporcionalidad, necesidad, idoneidad)"),
         }
         
@@ -146,6 +146,17 @@ def cerrar_caso(db: Session, caso: Caso, usuario: Usuario) -> None:
     try:
         caso_service.cerrar_caso(db, caso, motivo_cierre=motivo, cerrado_por=usuario.username)
         db.commit()
-        print(f"[+] Caso #{caso.id} cerrado y sellado criptográficamente.")
+        print(f"\n[+] Caso #{caso.id} cerrado y sellado criptográficamente.")
+        
+        # --- GENERAR EL INFORME AUTOMÁTICAMENTE ---
+        print("\n[*] Generando informe pericial (HTML/PDF)...")
+        try:
+            res = reporte_service.exportar_informe(db, caso, formato="html")
+            print(f"[+] Informe generado exitosamente: {res['ruta']}")
+            print(f"    Hash del informe (SHA-256): {res['hash_sha256']}")
+        except Exception as e:
+            print(f"[!] Advertencia: El caso se cerró, pero no se pudo generar el informe: {e}")
+        # ------------------------------------------
+        
     except ValueError as exc:
         print(f"[!] No se pudo cerrar el caso: {exc}")

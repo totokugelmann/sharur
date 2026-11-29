@@ -1,15 +1,9 @@
 """
 Sharur SAIC - app/services/reporte_service.py
 
-Exporta el informe de un caso a HTML (y a PDF si hay un motor disponible).
-
-El informe reune: datos del caso, nivel de riesgo global, la tabla de
-hallazgos y la cadena de auditoria completa (con sus hashes). Al final se
-calcula el SHA-256 del archivo generado y se registra en la auditoria, de
-modo que el propio informe queda encadenado como evidencia.
-
-El PDF es opcional: si no hay motor (weasyprint), se entrega el HTML y se
-avisa. No se agrega ninguna dependencia obligatoria nueva.
+Genera el informe pericial final en HTML/PDF.
+Incluye datos de la orden judicial, el triage de equipos y separa
+la evidencia dura (validada por NVD) de las sugerencias de la IA.
 """
 
 import html
@@ -23,15 +17,17 @@ from app.core.logging import logger
 from app.core.security import sha256_of_file
 from app.core.utils import utc_now
 from app.models.auditoria import EventoAuditoria, TipoEvento
-from app.models.caso import Caso
+from app.models.caso import Caso, EstadoCaso
 from app.models.hallazgo import ConfianzaHallazgo, Hallazgo
+from app.models.dispositivo import Dispositivo, EstadoDispositivo
+from app.models.usuario import CasoOperador, Usuario
 from app.services import auditoria_service
 from app.services.riesgo_service import nivel_riesgo_global
 
 try:
     from app.core.config import get_settings
     _REPORTS_DIR = get_settings().REPORTS_DIR
-except Exception:  # pragma: no cover - fallback defensivo
+except Exception:
     _REPORTS_DIR = "./reports"
 
 
@@ -39,16 +35,40 @@ def _e(valor) -> str:
     return html.escape(str(valor if valor is not None else "-"))
 
 
+def _tabla_triage(dispositivos: list[Dispositivo]) -> str:
+    if not dispositivos:
+        return "<p>No se realizó detección de equipos en este caso.</p>"
+    
+    filas = []
+    for d in dispositivos:
+        # Parsear las señales para mostrar algo limpio (opcional)
+        senales_cortas = (d.senales or "-").replace("\n", "<br>")
+        
+        filas.append(
+            "<tr>"
+            f"<td>{_e(d.identificador)}</td>"
+            f"<td>{_e(d.mac)}</td>"
+            f"<td><small>{senales_cortas}</small></td>"
+            f"<td>{_e(d.estado.value.upper())}</td>"
+            f"<td>{_e(d.motivo_descarte)}</td>"
+            "</tr>"
+        )
+    return (
+        "<table><thead><tr>"
+        "<th>IP / Target</th><th>MAC</th><th>Señales / Puertos</th><th>Decisión</th><th>Motivo de Descarte</th>"
+        "</tr></thead><tbody>" + "".join(filas) + "</tbody></table>"
+    )
+
+
 def _tabla_hallazgos(hallazgos: list[Hallazgo]) -> str:
     if not hallazgos:
-        return "<p>No se registraron hallazgos.</p>"
+        return "<p>No se registraron hallazgos en este caso.</p>"
     filas = []
     for h in hallazgos:
         nvd = f"CVSS {h.nvd_score}" if h.nvd_verificado and h.nvd_score is not None else "-"
         filas.append(
             "<tr>"
-            f"<td>{_e(h.confianza.value)}</td>"
-            f"<td>{_e(h.severidad.value)}</td>"
+            f"<td>{_e(h.severidad.value.upper())}</td>"
             f"<td>{_e(h.cve_id)}</td>"
             f"<td>{_e(nvd)}</td>"
             f"<td>{_e(h.titulo)}</td>"
@@ -57,8 +77,7 @@ def _tabla_hallazgos(hallazgos: list[Hallazgo]) -> str:
         )
     return (
         "<table><thead><tr>"
-        "<th>Confianza</th><th>Severidad</th><th>CVE</th><th>NVD</th>"
-        "<th>Título</th><th>Cita de evidencia</th>"
+        "<th>Severidad</th><th>CVE</th><th>NVD Score</th><th>Título</th><th>Cita de Evidencia</th>"
         "</tr></thead><tbody>" + "".join(filas) + "</tbody></table>"
     )
 
@@ -72,73 +91,116 @@ def _tabla_auditoria(eventos: list[EventoAuditoria]) -> str:
             f"<td>{_e(e.tipo_evento.value)}</td>"
             f"<td>{_e(e.actor_username)}</td>"
             f"<td>{_e(e.descripcion)}</td>"
-            f"<td><code>{_e(e.hash_evento[:16])}…</code></td>"
+            f"<td><code>{_e(e.hash_evento)}</code></td>"
             "</tr>"
         )
     return (
         "<table><thead><tr>"
-        "<th>#</th><th>Evento</th><th>Actor</th><th>Descripción</th><th>Hash</th>"
+        "<th>#</th><th>Evento</th><th>Actor</th><th>Descripción</th><th>Hash Completo</th>"
         "</tr></thead><tbody>" + "".join(filas) + "</tbody></table>"
     )
 
 
 def construir_html(db: Session, caso: Caso) -> str:
-    hallazgos = (
+    # 1. Obtener datos relacionales
+    orden = caso.ordenes[0] if caso.ordenes else None
+    dispositivos = db.query(Dispositivo).filter(Dispositivo.orden_id == orden.id).all() if orden else []
+    
+    asignacion = db.query(CasoOperador).filter(CasoOperador.caso_id == caso.id).first()
+    operador_asignado = "-"
+    if asignacion:
+        user = db.query(Usuario).filter(Usuario.id == asignacion.usuario_id).first()
+        if user:
+            operador_asignado = user.username
+
+    # 2. Separar hallazgos (Evidencia vs Sugerencias)
+    hallazgos_todos = (
         db.query(Hallazgo)
         .filter(Hallazgo.caso_id == caso.id)
         .order_by(Hallazgo.severidad.desc(), Hallazgo.id.asc())
         .all()
     )
+    
+    # Evidencia validada (CONFIRMADA o PROBABLE con CVE)
+    evidencia_dura = [h for h in hallazgos_todos if h.confianza == ConfianzaHallazgo.CONFIRMADA]
+    
+    # Sugerencias de la IA (PROBABLE o DESCARTADA)
+    sugerencias_ia = [h for h in hallazgos_todos if h.confianza != ConfianzaHallazgo.CONFIRMADA]
+
     eventos = (
         db.query(EventoAuditoria)
         .filter(EventoAuditoria.caso_id == caso.id)
         .order_by(EventoAuditoria.secuencia.asc())
         .all()
     )
+    
     verif = auditoria_service.verificar_cadena(db, caso.id)
-    nivel = nivel_riesgo_global(hallazgos)
-    confirmados = sum(1 for h in hallazgos if h.confianza == ConfianzaHallazgo.CONFIRMADA)
+    nivel = nivel_riesgo_global(hallazgos_todos)
+    
+    # 3. Armar HTML
+    html_orden = ""
+    if orden:
+        html_orden = f"""
+        <table class="meta">
+         <tr><td>Número de Orden</td><td>{_e(orden.numero_orden)}</td></tr>
+         <tr><td>Juez Firmante</td><td>{_e(orden.juez_firmante)}</td></tr>
+         <tr><td>Alcance Autorizado</td><td>{_e(orden.alcance)}</td></tr>
+         <tr><td>Fundamento Legal</td><td>{_e(orden.fundamento)}</td></tr>
+         <tr><td>Vigencia</td><td>{_e(orden.vigente_desde)} hasta {_e(orden.vigente_hasta)}</td></tr>
+        </table>
+        """
+    else:
+        html_orden = "<p><em>No se cargó una orden judicial en este caso.</em></p>"
 
     return f"""<!doctype html>
 <html lang="es"><head><meta charset="utf-8">
-<title>Informe de caso {_e(caso.numero_causa)}</title>
+<title>Informe Pericial - Caso {_e(caso.numero_causa)}</title>
 <style>
- body {{ font-family: system-ui, sans-serif; margin: 2rem; color: #111; }}
- h1, h2 {{ border-bottom: 1px solid #ccc; padding-bottom: .3rem; }}
- table {{ border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: .9rem; }}
- th, td {{ border: 1px solid #ccc; padding: .4rem .5rem; text-align: left; vertical-align: top; }}
- th {{ background: #f3f3f3; }}
- code {{ font-size: .8rem; word-break: break-all; }}
- .riesgo {{ display: inline-block; padding: .3rem .8rem; border-radius: .3rem; font-weight: bold; }}
- .critico {{ background:#b00020; color:#fff; }} .alto {{ background:#e65100; color:#fff; }}
- .medio {{ background:#f9a825; }} .bajo {{ background:#2e7d32; color:#fff; }}
- .sin_hallazgos {{ background:#607d8b; color:#fff; }}
- .meta td:first-child {{ width: 14rem; font-weight: bold; background:#fafafa; }}
- .integra {{ color:#2e7d32; }} .rota {{ color:#b00020; font-weight:bold; }}
+ body {{ font-family: system-ui, sans-serif; margin: 2rem; color: #111; line-height: 1.5; }}
+ h1, h2 {{ border-bottom: 2px solid #333; padding-bottom: .3rem; margin-top: 2rem; }}
+ table {{ border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: .85rem; }}
+ th, td {{ border: 1px solid #aaa; padding: .5rem; text-align: left; vertical-align: top; }}
+ th {{ background: #eee; }}
+ code {{ font-size: .75rem; word-break: break-all; background: #f9f9f9; padding: 2px; }}
+ .riesgo {{ display: inline-block; padding: .4rem 1rem; border-radius: .3rem; font-weight: bold; }}
+ .critica {{ background:#b00020; color:#fff; }} .alta {{ background:#e65100; color:#fff; }}
+ .media {{ background:#f9a825; }} .baja {{ background:#2e7d32; color:#fff; }}
+ .informativa {{ background:#607d8b; color:#fff; }}
+ .meta td:first-child {{ width: 12rem; font-weight: bold; background:#f4f4f4; }}
+ .integra {{ color:#2e7d32; font-weight:bold; }} .rota {{ color:#b00020; font-weight:bold; }}
+ .anexo {{ background: #fff3e0; border-left: 4px solid #ff9800; padding: 1rem; margin-top: 2rem; }}
 </style></head><body>
-<h1>Informe de caso — {_e(caso.numero_causa)}</h1>
-<table class="meta">
- <tr><td>Expediente</td><td>{_e(caso.numero_causa)}</td></tr>
- <tr><td>Oficio</td><td>{_e(caso.numero_oficio)}</td></tr>
- <tr><td>Operador</td><td>{_e(caso.creado_por)}</td></tr>
- <tr><td>Estado</td><td>{_e(caso.estado.value)}</td></tr>
- <tr><td>Creado</td><td>{_e(caso.creado_en)}</td></tr>
- <tr><td>Cerrado</td><td>{_e(caso.cerrado_en)}</td></tr>
- <tr><td>Hash reporte final</td><td><code>{_e(caso.hash_reporte_final)}</code></td></tr>
- <tr><td>Informe generado</td><td>{_e(utc_now().isoformat())}</td></tr>
-</table>
 
-<h2>Nivel de riesgo global</h2>
-<p><span class="riesgo {nivel.value}">{_e(nivel.value.upper())}</span>
-   &nbsp; {confirmados} hallazgo(s) confirmado(s) sobre {len(hallazgos)} registrado(s).</p>
+<h1>Informe Pericial Forense — Caso {_e(caso.numero_causa)}</h1>
+<p><strong>Expediente:</strong> {_e(caso.numero_causa)} | <strong>Oficio:</strong> {_e(caso.numero_oficio)}</p>
+<p><strong>Operador Asignado:</strong> {_e(operador_asignado)} | <strong>Estado:</strong> {_e(caso.estado.value)}</p>
+<p><strong>Creado:</strong> {_e(caso.creado_en)} | <strong>Cerrado:</strong> {_e(caso.cerrado_en)}</p>
+<p><strong>Hash del Reporte Final (SHA-256):</strong><br><code>{_e(caso.hash_reporte_final)}</code></p>
 
-<h2>Hallazgos</h2>
-{_tabla_hallazgos(hallazgos)}
+<h2>1. Orden Judicial (Art. 285)</h2>
+{html_orden}
 
-<h2>Cadena de auditoría ({verif['total_eventos']} eventos)</h2>
-<p>Integridad:
+<h2>2. Nivel de Riesgo Global</h2>
+<p><span class="riesgo {nivel.value}">{_e(nivel.value.upper())}</span></p>
+<p>Basado en {len(evidencia_dura)} hallazgo(s) validado(s) por el NIST (NVD).</p>
+
+<h2>3. Triage de la Red Local</h2>
+{_tabla_triage(dispositivos)}
+
+<h2>4. Evidencia Confirmada (Validada por NVD)</h2>
+{_tabla_hallazgos(evidencia_dura)}
+
+<div class="anexo">
+<h2>5. Anexo: Sugerencias Orientativas de la IA</h2>
+<p><em>Las siguientes observaciones fueron generadas por el modelo de lenguaje local (LLM). No cuentan con validación en la base de datos oficial del NVD y se presentan a modo de orientación para el perito, no como evidencia concluyente.</em></p>
+{_tabla_hallazgos(sugerencias_ia)}
+</div>
+
+<h2>6. Cadena de Auditoría ({verif['total_eventos']} eventos)</h2>
+<p>Integridad de la cadena:
  <span class="{'integra' if verif['integra'] else 'rota'}">{_e(verif['detalle'])}</span></p>
 {_tabla_auditoria(eventos)}
+
 </body></html>"""
 
 
@@ -147,17 +209,10 @@ def exportar_informe(
 ) -> dict:
     """
     Genera el informe del caso. Devuelve {'ruta', 'formato', 'hash_sha256'}.
-    'formato' puede ser 'html' o 'pdf' (pdf cae a html si no hay motor).
-
-    'registrar' controla si la exportacion deja un evento en la auditoria.
-    Por defecto (None) solo se registra cuando el caso esta ABIERTO: un caso
-    cerrado es inmutable, asi que exportarlo NO altera su cadena de auditoria
-    ni su hash_reporte_final.
     """
-    from app.models.caso import EstadoCaso
-
     if registrar is None:
         registrar = caso.estado == EstadoCaso.ABIERTO
+        
     os.makedirs(_REPORTS_DIR, exist_ok=True)
     contenido = construir_html(db, caso)
     marca = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -169,21 +224,18 @@ def exportar_informe(
 
     ruta_final = ruta_html
     formato_final = "html"
+    
     if formato == "pdf":
         ruta_pdf = os.path.join(_REPORTS_DIR, base + ".pdf")
         try:
-            from weasyprint import HTML  # import tardio: dependencia opcional
+            from weasyprint import HTML
             HTML(string=contenido).write_pdf(ruta_pdf)
             ruta_final, formato_final = ruta_pdf, "pdf"
         except Exception:
-            # Sin motor de PDF: se entrega el HTML (que puede imprimirse a PDF).
             pass
 
     hash_archivo = sha256_of_file(ruta_final)
 
-    # El archivo ya esta en disco: registrar el evento es secundario. Si la
-    # base no conoce el tipo de evento (enum sin migrar) NO se pierde el
-    # informe ni se envenena la sesion: se revierte solo ese INSERT y se avisa.
     auditado = False
     if registrar:
         try:

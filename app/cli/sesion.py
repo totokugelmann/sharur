@@ -1,37 +1,28 @@
 """
 Sharur SAIC - app/cli/sesion.py
-
-Manejo de inicio de sesión, creación de casos, asignación de operadores
-y selección de casos basada en roles.
 """
-
 import getpass
 from sqlalchemy.orm import Session
 
 from app.models.caso import Caso
 from app.models.usuario import Usuario, RolUsuario, CasoOperador
-from app.services import caso_service, usuario_service
+from app.services import caso_service, usuario_service, orden_service
 
 
 def _prompt(mensaje: str, obligatorio: bool = True, default: str = None) -> str:
     sufijo = f" [{default}]" if default else ""
     while True:
         valor = input(f"{mensaje}{sufijo}: ").strip()
-        if valor:
-            return valor
-        if default is not None:
-            return default
-        if not obligatorio:
-            return ""
+        if valor: return valor
+        if default is not None: return default
+        if not obligatorio: return ""
         print("[!] Este campo es obligatorio.")
 
 
 def _prompt_password(mensaje: str) -> str:
-    """Solicita una contraseña ocultando los caracteres en pantalla."""
     while True:
         password = getpass.getpass(f"{mensaje}: ")
-        if password:
-            return password
+        if password: return password
         print("[!] La contraseña no puede estar vacía.")
 
 
@@ -68,7 +59,7 @@ def iniciar_sesion(db: Session) -> Usuario | None:
 
 def crear_caso(db: Session, usuario: Usuario) -> Caso | None:
     print("\n" + "=" * 50)
-    print("  NUEVO CASO")
+    print("  NUEVO CASO Y CARGA DE ORDEN JUDICIAL")
     print("=" * 50)
 
     numero_expediente = _prompt("Número de expediente")
@@ -87,9 +78,40 @@ def crear_caso(db: Session, usuario: Usuario) -> Caso | None:
         caso = caso_service.crear_caso(db, datos, creado_por=usuario.username)
         db.commit()
         db.refresh(caso)
+        
+        # --- CARGA DE LA ORDEN JUDICIAL ---
+        print("\n=== DATOS DE LA ORDEN JUDICIAL (Art. 285) ===")
+        orden_datos = {
+            "numero_orden": _prompt("Número de la orden"),
+            "juez_firmante": _prompt("Juez firmante"),
+            "alcance": _prompt("Alcance descriptivo (Ej: Domicilio calle Falsa 123)"),
+            "imputado_identificacion": _prompt("Identificación del imputado"),
+            # Pregunta unificada:
+            "fundamento": _prompt("Fundamento legal de la medida (proporcionalidad, necesidad, idoneidad)"),
+        }
+        
+        orden_service.crear_orden(db, caso.id, orden_datos)
+        print("[+] Orden judicial cargada exitosamente. Vigencia: 30 días.")
+        
+        # --- ASIGNACIÓN DE OPERADOR ---
+        operadores = db.query(Usuario).filter(Usuario.rol == RolUsuario.OPERADOR, Usuario.activo == True).all()
+        if operadores:
+            print("\n=== ASIGNAR OPERADOR ===")
+            for op in operadores:
+                print(f"  [{op.id}] {op.username}")
+            op_id = int(_prompt("ID del operador", default=str(operadores[0].id)))
+            
+            try:
+                orden_service.asignar_operador(db, caso.id, op_id, asignado_por=usuario.username)
+                print("[+] Operador asignado correctamente.")
+            except ValueError as e:
+                print(f"[!] {e}")
+        else:
+            print("\n[!] No hay operadores activos para asignar.")
+            
         return caso
     except ValueError as exc:
-        print(f"\n[!] Error: {exc}")
+        print(f"\n[!] Error en la carga: {exc}")
         return None
 
 
@@ -102,63 +124,27 @@ def elegir_caso(db: Session, usuario: Usuario) -> Caso | None:
         query = db.query(Caso).filter(Caso.estado == "ABIERTO", Caso.activo == True)
         
     casos = query.all()
-    
     if not casos:
         print("\n[i] No hay casos abiertos disponibles para tu usuario.")
         return None
 
     print("\n=== CASOS DISPONIBLES ===")
     for c in casos:
-        print(f"  [{c.id}] Exp: {c.numero_causa} | Oficio: {c.numero_oficio} | Creador: {c.creado_por}")
+        print(f"  [{c.id}] Exp: {c.numero_causa} | Oficio: {c.numero_oficio}")
     
     try:
         caso_id = int(_prompt("Seleccione el ID del caso (0 para cancelar)", default="0"))
-        if caso_id == 0: 
-            return None
+        if caso_id == 0: return None
         return next((c for c in casos if c.id == caso_id), None)
     except ValueError:
         print("[!] ID inválido.")
         return None
 
 
-def asignar_operador(db: Session, caso: Caso) -> None:
-    operadores = db.query(Usuario).filter(Usuario.rol == RolUsuario.OPERADOR, Usuario.activo == True).all()
-    
-    if not operadores:
-        print("\n[!] No hay operadores registrados en el sistema.")
-        return
-
-    print(f"\n=== ASIGNAR OPERADOR AL CASO #{caso.id} ===")
-    for op in operadores:
-        ya_asignado = db.query(CasoOperador).filter_by(caso_id=caso.id, usuario_id=op.id).first()
-        estado = "(Ya asignado)" if ya_asignado else ""
-        print(f"  [{op.id}] {op.username} {estado}")
-        
-    try:
-        op_id = int(_prompt("ID del operador a asignar (0 para cancelar)", default="0"))
-        if op_id == 0: 
-            return
-        
-        op_elegido = next((o for o in operadores if o.id == op_id), None)
-        if op_elegido:
-            # Evitamos duplicados
-            if not db.query(CasoOperador).filter_by(caso_id=caso.id, usuario_id=op_elegido.id).first():
-                asignacion = CasoOperador(caso_id=caso.id, usuario_id=op_elegido.id)
-                db.add(asignacion)
-                db.commit()
-                print(f"\n[+] Operador '{op_elegido.username}' asignado al caso exitosamente.")
-            else:
-                print(f"\n[i] El operador ya estaba asignado a este caso.")
-    except Exception as e:
-        print(f"[!] Error al asignar operador.")
-
-
 def cerrar_caso(db: Session, caso: Caso, usuario: Usuario) -> None:
     motivo = _prompt("Motivo de cierre", obligatorio=False) or "Cierre por fin de sesión"
     try:
-        caso_service.cerrar_caso(
-            db, caso, motivo_cierre=motivo, cerrado_por=usuario.username,
-        )
+        caso_service.cerrar_caso(db, caso, motivo_cierre=motivo, cerrado_por=usuario.username)
         db.commit()
         print(f"[+] Caso #{caso.id} cerrado y sellado criptográficamente.")
     except ValueError as exc:

@@ -24,8 +24,13 @@ class Usuario(Base):
 
 
 class CasoOperador(Base):
-    """Tabla intermedia para asignar operadores a un caso."""
+    """Tabla para asignar un solo operador a un caso."""
     __tablename__ = "casos_operadores"
 
+    # El hecho de que caso_id sea primary_key evita que se asignen dos operadores al mismo caso
     caso_id: Mapped[int] = mapped_column(ForeignKey("casos.id"), primary_key=True)
     usuario_id: Mapped[int] = mapped_column(ForeignKey("usuarios.id"), primary_key=True)
+    
+    # Campos para auditar la asignación
+    asignado_por: Mapped[str] = mapped_column(String(128))
+    asignado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

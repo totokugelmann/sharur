@@ -20,7 +20,7 @@ MODULOS = [
     "app.services.auditoria_service",
     "app.services.orden_service",
     "app.services.gating_service",
-    "app.services.cese_service",
+    # app.services.cese_service,  <-- ELIMINADO
 ]
 
 

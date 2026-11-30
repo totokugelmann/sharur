@@ -78,12 +78,10 @@ def ask_ollama(evidence_blob: str) -> Optional[Dict[str, Any]]:
         logger.error("Fallo consultando Ollama: %s", exc)
         raise ConnectionError(f"El modelo local falló o no respondió en {settings.OLLAMA_TIMEOUT}s: {exc}")
 
-    data = resp.json()
-    return data
+    return resp.json()
 
 
 def clasificar_dispositivo(mac: str, senales: str) -> Dict[str, Any]:
-    """Pide a la IA que identifique el dispositivo basándose en la MAC y los puertos."""
     evidence_blob = f"MAC: {mac}\nSEÑALES (Puertos):\n{senales}"
     
     schema = {
@@ -121,14 +119,26 @@ def normalize_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 def _norm_linea(s: str) -> str:
+    """Limpia los prefijos de nmap (|_, |, espacios) y pasa a minúsculas."""
     s = re.sub(r"^[\s|_]+", "", s)
     return re.sub(r"\s+", " ", s).strip().lower()
 
+def _norm_texto(texto: str) -> str:
+    """Limpia un bloque de texto completo uniendo todas sus líneas."""
+    lineas = [_norm_linea(l) for l in texto.splitlines() if l.strip()]
+    return " ".join(lineas)
+
 def find_quote_source(quote: str, evidence_blob: str) -> bool:
-    if not quote or not quote.strip(): return False
-    c = _norm_linea(quote.strip().strip('"').rstrip("."))
-    if len(c) < 12: return False
-    return any(c in _norm_linea(l) for l in evidence_blob.splitlines())
+    if not quote or not quote.strip(): 
+        return False
+        
+    # Normalizamos tanto la cita como la evidencia
+    c = _norm_texto(quote.strip().strip('"').rstrip("."))
+    if len(c) < 12: 
+        return False
+        
+    e = _norm_texto(evidence_blob)
+    return c in e
 
 def build_evidence_blob(tool_name: str, tool_output: str) -> str:
     return f"HERRAMIENTA: {tool_name}\nSALIDA:\n{tool_output}\n"

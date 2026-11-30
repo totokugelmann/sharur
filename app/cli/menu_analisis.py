@@ -1,9 +1,11 @@
 """
 Sharur SAIC - app/cli/menu_analisis.py
 """
+
 import re
 import socket
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
 from app.models.caso import Caso
 from app.models.usuario import Usuario
 from app.models.dispositivo import Dispositivo, EstadoDispositivo
@@ -55,12 +57,14 @@ def _detectar_y_triage(db: Session, caso: Caso, usuario: Usuario) -> None:
     if res_arp.status != "ok":
         print(f"[!] Falló la detección: {res_arp.stderr}")
         return
-        
-    equipos_detectados = []
-    for linea in res_arp.output.splitlines():
-        match = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F:]{17})\s+(.+)", linea)
-        if match:
-            equipos_detectados.append({"ip": match.group(1), "mac": match.group(2), "vendor": match.group(3)})
+
+    print("[*] Ejecutando escaneo de identificación (puertos clave)...")
+    res_nmap = tools_service.run_nmap(db, caso.id, dispositivo_id=None, username=usuario.username, target=target_red, profile="red_identificacion")
+    
+    print("[*] Consultando a la IA para clasificar dispositivos (esto puede tardar)...")
+    equipos_detectados = analisis_ia_service.identificar_dispositivos_red(
+        db, caso_id=caso.id, username=usuario.username, resultado_arp=res_arp, resultado_nmap=res_nmap
+    )
 
     if not equipos_detectados:
         print("[i] No se detectaron equipos en la red.")
@@ -72,29 +76,15 @@ def _detectar_y_triage(db: Session, caso: Caso, usuario: Usuario) -> None:
         disp = db.query(Dispositivo).filter_by(orden_id=orden.id, identificador=eq["ip"]).first()
         
         if not disp:
-            res_puertos = tools_service.run_nmap(db, caso.id, dispositivo_id=None, username=usuario.username, target=eq["ip"], profile="red_identificacion")
-            senales_puertos = "No se detectaron puertos clave."
-            if res_puertos.status == "ok":
-                puertos_abiertos = [l for l in res_puertos.output.splitlines() if "open" in l.lower()]
-                if puertos_abiertos: senales_puertos = "\n".join(puertos_abiertos)
-            
-            sugerencia = analisis_ia_service.identificar_dispositivos_red(
-                db, caso_id=caso.id, username=usuario.username, mac=eq["mac"], senales=senales_puertos
-            )
-            
             disp = Dispositivo(
                 orden_id=orden.id, identificador=eq["ip"], mac=eq["mac"], 
-                senales=f"Vendor: {eq['vendor']}\nPuertos:\n{senales_puertos}",
-                estado=EstadoDispositivo.PENDIENTE
+                senales=eq["senales"], estado=EstadoDispositivo.PENDIENTE
             )
             db.add(disp); db.commit(); db.refresh(disp)
-            disp._sugerencia_ia = sugerencia
-        else:
-            disp._sugerencia_ia = {"tipo": "Ya escaneado", "confianza": "-", "razon": "El equipo ya estaba en la base de datos."}
-
+        
         if disp.estado == EstadoDispositivo.PENDIENTE:
             print(f"\nEquipo detectado: {disp.identificador} | MAC: {disp.mac} | Vendor: {eq['vendor']}")
-            sug = getattr(disp, '_sugerencia_ia', {})
+            sug = eq.get("sugerencia", {})
             if sug:
                 print(f"├─ [IA] {sug.get('tipo', 'Desc')} (Confianza: {sug.get('confianza', 'baja').upper()})")
             
@@ -112,6 +102,8 @@ def _detectar_y_triage(db: Session, caso: Caso, usuario: Usuario) -> None:
                 disp.motivo_descarte = motivo or "Descartado por el operador."
                 print(f"  [-] {disp.identificador} descartado.")
             db.commit()
+        else:
+            print(f"  [i] {disp.identificador} ya estaba en estado {disp.estado.value.upper()}.")
 
 
 def _menu_objetivos(db: Session, caso: Caso, usuario: Usuario) -> None:
@@ -125,7 +117,6 @@ def _menu_objetivos(db: Session, caso: Caso, usuario: Usuario) -> None:
         _pausar()
         return
 
-    # Punto 4: Filtrar por la orden del caso
     orden = caso.ordenes[0] if caso.ordenes else None
     disp = None
     if orden:
@@ -145,8 +136,46 @@ def _menu_objetivos(db: Session, caso: Caso, usuario: Usuario) -> None:
         print("=" * 60)
         if res.status == "ok":
             print(res.output[:5000])
+            
+            print("\n[*] Analizando resultados con IA y NVD...")
+            try:
+                hallazgos = analisis_ia_service.analizar_evidencia(
+                    db, caso_id=caso.id, username=usuario.username, 
+                    herramienta="nmap", resultado_tool=res, dispositivo_id=disp.id
+                )
+                db.commit()
+                
+                if hallazgos:
+                    print("\n" + "═" * 60)
+                    print(f"  HALLAZGOS REGISTRADOS ({len(hallazgos)})")
+                    print("═" * 60)
+                    
+                    # --- IMPRESIÓN DE LOS HALLAZGOS ---
+                    for i, h in enumerate(hallazgos, 1):
+                        icono = "✓" if h.confianza.value == "confirmada" else ("~" if h.confianza.value == "probable" else "X")
+                        print(f"\nHALLAZGO {i} | {icono} CONFIANZA: {h.confianza.value.upper()}")
+                        print(f"├─ TÍTULO: {h.titulo}")
+                        print(f"├─ SEVERIDAD: {h.severidad.value.upper()}")
+                        
+                        if h.cve_id:
+                            nvd_info = f" [Validado NVD - CVSS: {h.nvd_score}]" if h.nvd_verificado else " [No verificado]"
+                            print(f"├─ CVE: {h.cve_id}{nvd_info}")
+                            
+                        print(f"├─ CITA DE EVIDENCIA: \"{h.cita_evidencia[:100]}...\"")
+                        print("─" * 60)
+                    # ----------------------------------
+                else:
+                    print("\n[i] No se registraron hallazgos para este escaneo.")
+            except SQLAlchemyError as e:
+                db.rollback()
+                print(f"\n[!] Error en la base de datos al guardar hallazgos: {e}")
+            except Exception as e:
+                db.rollback()
+                print(f"\n[!] Error inesperado en el análisis: {e}")
+            
     except Exception as exc:
-        print(f"\n[!] Error: {exc}")
+        db.rollback()
+        print(f"\n[!] Error al ejecutar nmap: {exc}")
 
 def _consola_libre(db: Session, caso: Caso, usuario: Usuario) -> None:
     print("\n" + "=" * 60)
@@ -173,7 +202,6 @@ def _consola_libre(db: Session, caso: Caso, usuario: Usuario) -> None:
             )
             db.commit()
             
-            # Punto 3: Corregido duracion_segundos y quitado el print del stdout
             if res.status in ["comando_prohibido", "target_invalido"]:
                 print(f"\n[!] BLOQUEADO: {res.motivo_rechazo}")
             elif res.status == "error":

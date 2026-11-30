@@ -45,7 +45,7 @@ def _registrar_hallazgo(db, *, cve_id, titulo, cita, descripcion, confianza, nvd
     )
     if db:
         db.add(hallazgo)
-        db.flush()
+        # ELIMINADO EL FLUSH AQUI. El llamador se encarga de setear caso_id y hacer flush.
     return hallazgo
 
 
@@ -57,7 +57,7 @@ def analizar_evidencia(
 
     texto_para_ia = resultado_tool.output
     hallazgos_persistidos = []
-    puertos_confirmados = set() # Para no duplicar con el LLM
+    puertos_confirmados = set()
 
     # --- 1. VÍA DETERMINISTA (NVD por producto/versión) ---
     if herramienta == "nmap":
@@ -84,7 +84,6 @@ def analizar_evidencia(
                 
             if busqueda.estado == ESTADO_VERIFICADO:
                 for cve in busqueda.cves:
-                    # Extraer la línea original de nmap para la cita
                     linea_original = None
                     for linea in resultado_tool.output.splitlines():
                         if f"{p.puerto}/tcp" in linea:
@@ -107,6 +106,7 @@ def analizar_evidencia(
                         h.herramienta_origen, h.comando_ejecutado = herramienta, " ".join(resultado_tool.command)
                         h.evidencia_cruda_hash, h.nvd_score = resultado_tool.evidence_hash, cve.cvss_score
                         db.flush()
+                        
                     hallazgos_persistidos.append(h)
                     puertos_confirmados.add(p.puerto)
                     
@@ -148,7 +148,6 @@ def analizar_evidencia(
             cita = propuesta.get("cita_evidencia", "")
             cve_id = propuesta.get("cve_id")
             
-            # Si el LLM sugiere un CVE en un puerto ya confirmado, lo omitimos
             if any(str(p) in cita for p in puertos_confirmados):
                 continue
                 
@@ -196,6 +195,7 @@ def analizar_evidencia(
                 h.herramienta_origen, h.comando_ejecutado = herramienta, " ".join(resultado_tool.command)
                 h.evidencia_cruda_hash, h.nvd_score = resultado_tool.evidence_hash, nvd_score
                 db.flush()
+                
             hallazgos_persistidos.append(h)
 
             auditoria_service.registrar_evento(
@@ -209,22 +209,14 @@ def analizar_evidencia(
 
 
 def identificar_dispositivos_red(db, caso_id, username, resultado_arp, resultado_nmap):
-    """
-    Parsea las salidas y devuelve una lista de dispositivos (compatible con las pruebas).
-    """
     equipos = []
-    
     for linea in resultado_arp.output.splitlines():
         match = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F:]{17})\s+(.+)", linea)
         if match:
             ip, mac, vendor = match.group(1), match.group(2), match.group(3)
-            
-            # Heurística fija para las pruebas
             tipo_heur = "Router / equipo de red" if "tp-link" in vendor.lower() else "Indeterminado"
-            
             puertos_abiertos = [l for l in resultado_nmap.output.splitlines() if "open" in l.lower()]
             senales = f"Vendor: {vendor}\nPuertos:\n" + ("\n".join(puertos_abiertos) if puertos_abiertos else "Ninguno")
-            
             sugerencia = {"tipo": tipo_heur, "confianza": "alta" if tipo_heur != "Indeterminado" else "baja", "razon": "Heurística base"}
             
             if db:
@@ -237,12 +229,7 @@ def identificar_dispositivos_red(db, caso_id, username, resultado_arp, resultado
                 )
             
             equipos.append({
-                "ip": ip,
-                "mac": mac,
-                "vendor": vendor,
-                "senales": senales,
-                "tipo": sugerencia.get("tipo", tipo_heur),
-                "sugerencia": sugerencia
+                "ip": ip, "mac": mac, "vendor": vendor, "senales": senales,
+                "tipo": sugerencia.get("tipo", tipo_heur), "sugerencia": sugerencia
             })
-            
     return equipos

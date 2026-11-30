@@ -1,58 +1,61 @@
 """
 Sharur SAIC - app/services/gating_service.py
-
-Motor de validación de alcance (Gating). 
-Valida que el operador esté asignado al caso y que el caso esté activo
-antes de permitir cualquier acción.
 """
-
-from datetime import datetime, timezone
+from datetime import date
 from sqlalchemy.orm import Session
 from app.models.caso import Caso, EstadoCaso
 from app.models.usuario import Usuario, RolUsuario, CasoOperador
+from app.models.dispositivo import Dispositivo, EstadoDispositivo
 from app.models.auditoria import TipoEvento
 from app.services import auditoria_service
 
 
 def evaluar_gating(db: Session, caso_id: int, usuario: Usuario, target_ip: str = None) -> tuple[bool, str]:
-    """
-    Valida si el operador puede interactuar con el caso (y opcionalmente con un target).
-    Retorna (True, "") si está permitido, o (False, "motivo") si se rechaza.
-    """
-    
-    # 1. Validar que el caso exista y esté abierto
+    # 1. Caso
     caso = db.query(Caso).filter_by(id=caso_id).first()
     if not caso:
         return _rechazar(db, caso_id, usuario, target_ip, "El caso no existe.")
     if caso.estado != EstadoCaso.ABIERTO:
         return _rechazar(db, caso_id, usuario, target_ip, "El caso ya se encuentra cerrado.")
 
-    # 2. ¿El usuario está activo?
+    # 2. Usuario
     if not usuario.activo:
         return _rechazar(db, caso_id, usuario, target_ip, "El usuario está dado de baja.")
-
-    # 3. ¿El usuario es operador y está asignado a este caso?
     if usuario.rol == RolUsuario.OPERADOR:
         asignado = db.query(CasoOperador).filter_by(caso_id=caso_id, usuario_id=usuario.id).first()
         if not asignado:
             return _rechazar(db, caso_id, usuario, target_ip, "El operador no está asignado a este caso.")
-            
-    # 4. Validación de IP (Pendiente para la Fase 2: Triage)
-    # Por ahora, si el rol es operador o secretario, y el caso está abierto, está autorizado.
-    # En la próxima fase agregaremos la validación de que el target_ip esté en la tabla Dispositivo.
 
-    # Si pasó todo, autorizamos
+    # 3. Orden Judicial (Fechas)
+    orden = caso.ordenes[0] if caso.ordenes else None
+    if not orden:
+        return _rechazar(db, caso_id, usuario, target_ip, "El caso no tiene una orden judicial cargada.")
+
+    hoy = date.today()
+    if hoy < orden.vigente_desde:
+        return _rechazar(db, caso_id, usuario, target_ip, f"La orden judicial no está vigente aún. Comienza el {orden.vigente_desde.strftime('%d/%m/%Y')}.")
+    if hoy > orden.vigente_hasta:
+        return _rechazar(db, caso_id, usuario, target_ip, f"La orden judicial ha expirado. Venció el {orden.vigente_hasta.strftime('%d/%m/%Y')}.")
+
+    # 4. Dispositivo
     if target_ip:
+        dispositivo = db.query(Dispositivo).filter_by(orden_id=orden.id, identificador=target_ip).first()
+        if not dispositivo:
+            return _rechazar(db, caso_id, usuario, target_ip, f"El objetivo '{target_ip}' no fue detectado en la red o no está en la orden.")
+            
+        if dispositivo.estado != EstadoDispositivo.OBJETIVO:
+            return _rechazar(db, caso_id, usuario, target_ip, f"El dispositivo '{target_ip}' está en estado {dispositivo.estado.value.upper()} y no puede ser intervenido.")
+
+        # Gating APROBADO
         auditoria_service.registrar_evento(
             db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_AUTORIZADA,
             descripcion=f"Gating APROBADO: Operador {usuario.username} autorizado para {target_ip}.",
-            actor_username=usuario.username, detalle={"target": target_ip}
+            actor_username=usuario.username, dispositivo_id=dispositivo.id, detalle={"target": target_ip}
         )
     return True, ""
 
 
 def _rechazar(db: Session, caso_id: int, usuario: Usuario, target_ip: str, motivo: str) -> tuple[bool, str]:
-    """Auxiliar para auditar el rechazo y retornar False."""
     auditoria_service.registrar_evento(
         db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_RECHAZADA_GATING,
         descripcion=f"Gating RECHAZADO: {motivo}",

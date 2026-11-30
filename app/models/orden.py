@@ -1,7 +1,8 @@
 import enum
-from datetime import datetime
-from sqlalchemy import DateTime, Enum, ForeignKey, String, Text
+from datetime import datetime, date
+from sqlalchemy import Date, DateTime, Enum, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from app.core.utils import utc_now
 from app.models.base import Base
 
@@ -21,15 +22,15 @@ class Orden(Base):
     numero_orden: Mapped[str] = mapped_column(String(128))
     juez_firmante: Mapped[str] = mapped_column(String(256))
     
-    # Vigencia (Gating Temporal)
-    vigente_desde: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
-    vigente_hasta: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Vigencia (Solo Fecha)
+    vigente_desde: Mapped[date] = mapped_column(Date)
+    vigente_hasta: Mapped[date] = mapped_column(Date)
     
     # Alcance descriptivo
     alcance: Mapped[str] = mapped_column(Text) 
     imputado_identificacion: Mapped[str] = mapped_column(String(256))
     
-    # Fundamento unificado (reemplaza a los tres anteriores)
+    # Fundamento unificado
     fundamento: Mapped[str] = mapped_column(Text)
     
     estado: Mapped[EstadoOrden] = mapped_column(Enum(EstadoOrden), default=EstadoOrden.VIGENTE)

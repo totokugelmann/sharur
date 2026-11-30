@@ -1,8 +1,8 @@
 """
 Sharur SAIC - app/cli/sesion.py
 """
-
 import getpass
+from datetime import datetime
 from sqlalchemy.orm import Session
 
 from app.models.caso import Caso
@@ -25,6 +25,16 @@ def _prompt_password(mensaje: str) -> str:
         password = getpass.getpass(f"{mensaje}: ")
         if password: return password
         print("[!] La contraseña no puede estar vacía.")
+
+
+def _prompt_fecha(mensaje: str) -> str:
+    while True:
+        fecha_str = input(f"{mensaje} (YYYY-MM-DD): ").strip()
+        try:
+            datetime.strptime(fecha_str, "%Y-%m-%d")
+            return fecha_str
+        except ValueError:
+            print("[!] Formato de fecha inválido. Usá YYYY-MM-DD.")
 
 
 def iniciar_sesion(db: Session) -> Usuario | None:
@@ -87,11 +97,13 @@ def crear_caso(db: Session, usuario: Usuario) -> Caso | None:
             "juez_firmante": _prompt("Juez firmante"),
             "alcance": _prompt("Alcance descriptivo (Ej: Domicilio calle Falsa 123)"),
             "imputado_identificacion": _prompt("Identificación del imputado"),
-            "fundamento": _prompt("Fundamento legal de la medida (proporcionalidad, necesidad, idoneidad)"),
+            "fundamento": _prompt("Fundamento legal de la medida"),
+            "vigente_desde": _prompt_fecha("Fecha de inicio de vigencia"),
+            "vigente_hasta": _prompt_fecha("Fecha de fin de vigencia"),
         }
         
         orden_service.crear_orden(db, caso.id, orden_datos)
-        print("[+] Orden judicial cargada exitosamente. Vigencia: 30 días.")
+        print("[+] Orden judicial cargada exitosamente.")
         
         # --- ASIGNACIÓN DE OPERADOR ---
         operadores = db.query(Usuario).filter(Usuario.rol == RolUsuario.OPERADOR, Usuario.activo == True).all()
@@ -111,6 +123,7 @@ def crear_caso(db: Session, usuario: Usuario) -> Caso | None:
             
         return caso
     except ValueError as exc:
+        db.rollback()
         print(f"\n[!] Error en la carga: {exc}")
         return None
 
@@ -148,7 +161,6 @@ def cerrar_caso(db: Session, caso: Caso, usuario: Usuario) -> None:
         db.commit()
         print(f"\n[+] Caso #{caso.id} cerrado y sellado criptográficamente.")
         
-        # --- GENERAR EL INFORME AUTOMÁTICAMENTE ---
         print("\n[*] Generando informe pericial (HTML/PDF)...")
         try:
             res = reporte_service.exportar_informe(db, caso, formato="html")
@@ -156,7 +168,6 @@ def cerrar_caso(db: Session, caso: Caso, usuario: Usuario) -> None:
             print(f"    Hash del informe (SHA-256): {res['hash_sha256']}")
         except Exception as e:
             print(f"[!] Advertencia: El caso se cerró, pero no se pudo generar el informe: {e}")
-        # ------------------------------------------
         
     except ValueError as exc:
         print(f"[!] No se pudo cerrar el caso: {exc}")

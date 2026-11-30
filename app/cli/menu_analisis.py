@@ -1,7 +1,6 @@
 """
 Sharur SAIC - app/cli/menu_analisis.py
 """
-
 import re
 import socket
 from sqlalchemy.orm import Session
@@ -41,16 +40,11 @@ def _mostrar_auditoria(db: Session, caso: Caso) -> None:
         print(f"  [{e.secuencia:04d}] {e.tipo_evento.value:<22} {actor:<15} {e.descripcion[:60]}")
 
 
-# ─────────────────────────────────────────────
-# Detección de Red y Triage (CON IA)
-# ─────────────────────────────────────────────
-
 def _detectar_y_triage(db: Session, caso: Caso, usuario: Usuario) -> None:
     ip_local = _get_local_ip()
     target_red = f"{'.'.join(ip_local.split('.')[:3])}.0/24"
     
     print(f"\n[*] Detectando equipos en la red: {target_red}")
-    print("    Esto puede tardar unos segundos...")
     
     orden = caso.ordenes[0] if caso.ordenes else None
     if not orden:
@@ -58,15 +52,12 @@ def _detectar_y_triage(db: Session, caso: Caso, usuario: Usuario) -> None:
         return
 
     res_arp = tools_service.run_arp_scan(db, caso.id, dispositivo_id=None, username=usuario.username, target=target_red)
-    
     if res_arp.status != "ok":
         print(f"[!] Falló la detección: {res_arp.stderr}")
         return
         
-    lineas = res_arp.output.splitlines()
     equipos_detectados = []
-    
-    for linea in lineas:
+    for linea in res_arp.output.splitlines():
         match = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F:]{17})\s+(.+)", linea)
         if match:
             equipos_detectados.append({"ip": match.group(1), "mac": match.group(2), "vendor": match.group(3)})
@@ -76,7 +67,6 @@ def _detectar_y_triage(db: Session, caso: Caso, usuario: Usuario) -> None:
         return
 
     print(f"\n[+] Se detectaron {len(equipos_detectados)} equipos. Iniciando Triage...")
-    print("[*] Consultando a la IA para identificar dispositivos (esto puede tardar)...")
 
     for eq in equipos_detectados:
         disp = db.query(Dispositivo).filter_by(orden_id=orden.id, identificador=eq["ip"]).first()
@@ -86,8 +76,7 @@ def _detectar_y_triage(db: Session, caso: Caso, usuario: Usuario) -> None:
             senales_puertos = "No se detectaron puertos clave."
             if res_puertos.status == "ok":
                 puertos_abiertos = [l for l in res_puertos.output.splitlines() if "open" in l.lower()]
-                if puertos_abiertos:
-                    senales_puertos = "\n".join(puertos_abiertos)
+                if puertos_abiertos: senales_puertos = "\n".join(puertos_abiertos)
             
             sugerencia = analisis_ia_service.identificar_dispositivos_red(
                 db, caso_id=caso.id, username=usuario.username, mac=eq["mac"], senales=senales_puertos
@@ -98,27 +87,21 @@ def _detectar_y_triage(db: Session, caso: Caso, usuario: Usuario) -> None:
                 senales=f"Vendor: {eq['vendor']}\nPuertos:\n{senales_puertos}",
                 estado=EstadoDispositivo.PENDIENTE
             )
-            db.add(disp)
-            db.commit()
-            db.refresh(disp)
+            db.add(disp); db.commit(); db.refresh(disp)
             disp._sugerencia_ia = sugerencia
         else:
             disp._sugerencia_ia = {"tipo": "Ya escaneado", "confianza": "-", "razon": "El equipo ya estaba en la base de datos."}
 
         if disp.estado == EstadoDispositivo.PENDIENTE:
-            print(f"\nEquipo detectado: {disp.identificador}")
-            print(f"├─ MAC: {disp.mac}")
-            print(f"├─ Vendor: {eq['vendor']}")
-            
+            print(f"\nEquipo detectado: {disp.identificador} | MAC: {disp.mac} | Vendor: {eq['vendor']}")
             sug = getattr(disp, '_sugerencia_ia', {})
             if sug:
-                print(f"├─ [SUGERENCIA IA] Tipo: {sug.get('tipo', 'Desc')} | Confianza: {sug.get('confianza', 'baja').upper()}")
-                print(f"│  Motivo: {sug.get('razon', '')}")
+                print(f"├─ [IA] {sug.get('tipo', 'Desc')} (Confianza: {sug.get('confianza', 'baja').upper()})")
             
             while True:
                 accion = _prompt("  ¿Marcar como OBJETIVO (O) o DESCARTAR (D)?", default="O").upper()
                 if accion in ["O", "D"]: break
-                print("  [!] Opción inválida. Por favor, ingresá 'O' o 'D'.")
+                print("  [!] Opción inválida. Ingresá 'O' o 'D'.")
             
             if accion == "O":
                 disp.estado = EstadoDispositivo.OBJETIVO
@@ -129,13 +112,7 @@ def _detectar_y_triage(db: Session, caso: Caso, usuario: Usuario) -> None:
                 disp.motivo_descarte = motivo or "Descartado por el operador."
                 print(f"  [-] {disp.identificador} descartado.")
             db.commit()
-        else:
-            print(f"  [i] {disp.identificador} ya estaba en estado {disp.estado.value.upper()}.")
 
-
-# ─────────────────────────────────────────────
-# Objetivos y Consola
-# ─────────────────────────────────────────────
 
 def _menu_objetivos(db: Session, caso: Caso, usuario: Usuario) -> None:
     print("\n--- nmap · Objetivos (Puertos/Servicios) ---")
@@ -148,7 +125,16 @@ def _menu_objetivos(db: Session, caso: Caso, usuario: Usuario) -> None:
         _pausar()
         return
 
-    disp = db.query(Dispositivo).filter_by(identificador=target).first()
+    # Punto 4: Filtrar por la orden del caso
+    orden = caso.ordenes[0] if caso.ordenes else None
+    disp = None
+    if orden:
+        disp = db.query(Dispositivo).filter_by(orden_id=orden.id, identificador=target).first()
+        
+    if not disp:
+        print(f"\n[!] Error: El dispositivo {target} no existe en la orden de este caso.")
+        _pausar()
+        return
 
     print(f"\n[*] Ejecutando nmap contra {target}...")
     try:
@@ -186,15 +172,16 @@ def _consola_libre(db: Session, caso: Caso, usuario: Usuario) -> None:
                 db, caso_id=caso.id, username=usuario.username, target_ip=target_ip, comando_str=comando
             )
             db.commit()
+            
+            # Punto 3: Corregido duracion_segundos y quitado el print del stdout
             if res.status in ["comando_prohibido", "target_invalido"]:
                 print(f"\n[!] BLOQUEADO: {res.motivo_rechazo}")
             elif res.status == "error":
                 print(f"\n[!] Error: {res.stderr}")
             else:
                 print("\n" + "=" * 50)
-                print(f"  SALIDA: {res.status.upper()} ({res.duration_segundos:.2f}s)")
+                print(f"  Comando finalizado: {res.status.upper()} ({res.duracion_segundos:.2f}s)")
                 print("=" * 50)
-                print(res.stdout or "(sin salida)")
         except KeyboardInterrupt:
             print("\n[i] (Usá 'salir' para volver)")
             continue

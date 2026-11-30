@@ -49,22 +49,14 @@ def menu_admin(db, usuario) -> bool:
 def menu_secretario(db, usuario) -> bool:
     print(f"\n=== MENÚ SECRETARIO ({usuario.username}) ===")
     print("  [1] Crear caso nuevo")
-    print("  [2] Asignar operador a un caso")
-    # PUNTO 5: Eliminada la opción de intervenir
-    print("  [3] Salir")
+    print("  [2] Salir")
     
     op = input("Opción: ").strip()
     
     if op == "1":
         caso = sesion.crear_caso(db, usuario)
         if caso: 
-            print(f"\n[+] Caso #{caso.id} creado. Recordá asignarle un operador.")
-        return True
-        
-    if op == "2":
-        caso = sesion.elegir_caso(db, usuario)
-        if caso: 
-            sesion.asignar_operador(db, caso)
+            print(f"\n[+] Caso #{caso.id} creado y operador asignado exitosamente.")
         return True
         
     return False
@@ -80,7 +72,7 @@ def menu_operador(db, usuario) -> bool:
     if op == "1":
         caso = sesion.elegir_caso(db, usuario)
         if caso:
-            menu_analisis(db, caso, usuario) # PUNTO 4: Le pasamos el usuario
+            menu_analisis(db, caso, usuario)
             sesion.cerrar_caso(db, caso, usuario)
         return True
         

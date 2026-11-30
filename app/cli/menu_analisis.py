@@ -87,19 +87,26 @@ def _detectar_y_triage(db: Session, caso: Caso, usuario: Usuario) -> None:
             sug = eq.get("sugerencia", {})
             if sug:
                 print(f"├─ [IA] {sug.get('tipo', 'Desc')} (Confianza: {sug.get('confianza', 'baja').upper()})")
+                # AGREGADO: Mostrar la razón
+                print(f"│  Razón: {sug.get('razon', 'Sin detalles')}")
             
             while True:
-                accion = _prompt("  ¿Marcar como OBJETIVO (O) o DESCARTAR (D)?", default="O").upper()
-                if accion in ["O", "D"]: break
+                accion = input("  ¿Marcar como OBJETIVO (O) o DESCARTAR (D)? [O]: ").strip().upper() or "O"
+                if accion in ["O", "D"]: 
+                    break
                 print("  [!] Opción inválida. Ingresá 'O' o 'D'.")
             
             if accion == "O":
                 disp.estado = EstadoDispositivo.OBJETIVO
                 print(f"  [+] {disp.identificador} marcado como OBJETIVO.")
             else:
-                motivo = _prompt("  Motivo del descarte (obligatorio)")
+                while True:
+                    motivo = _prompt("  Motivo del descarte (obligatorio)")
+                    if motivo:
+                        break
+                    print("  [!] El motivo es obligatorio para descartar.")
                 disp.estado = EstadoDispositivo.DESCARTADO
-                disp.motivo_descarte = motivo or "Descartado por el operador."
+                disp.motivo_descarte = motivo
                 print(f"  [-] {disp.identificador} descartado.")
             db.commit()
         else:
@@ -150,20 +157,16 @@ def _menu_objetivos(db: Session, caso: Caso, usuario: Usuario) -> None:
                     print(f"  HALLAZGOS REGISTRADOS ({len(hallazgos)})")
                     print("═" * 60)
                     
-                    # --- IMPRESIÓN DE LOS HALLAZGOS ---
                     for i, h in enumerate(hallazgos, 1):
                         icono = "✓" if h.confianza.value == "confirmada" else ("~" if h.confianza.value == "probable" else "X")
                         print(f"\nHALLAZGO {i} | {icono} CONFIANZA: {h.confianza.value.upper()}")
                         print(f"├─ TÍTULO: {h.titulo}")
                         print(f"├─ SEVERIDAD: {h.severidad.value.upper()}")
-                        
                         if h.cve_id:
                             nvd_info = f" [Validado NVD - CVSS: {h.nvd_score}]" if h.nvd_verificado else " [No verificado]"
                             print(f"├─ CVE: {h.cve_id}{nvd_info}")
-                            
                         print(f"├─ CITA DE EVIDENCIA: \"{h.cita_evidencia[:100]}...\"")
                         print("─" * 60)
-                    # ----------------------------------
                 else:
                     print("\n[i] No se registraron hallazgos para este escaneo.")
             except SQLAlchemyError as e:

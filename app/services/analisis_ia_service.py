@@ -37,7 +37,6 @@ def limpiar_cves_no_verificados(texto: str, verificados: set[str]) -> str:
     return CVE_RE.sub(lambda m: m.group(0) if m.group(0) in verificados else "[CVE no verificado]", texto)
 
 def _registrar_hallazgo(db, *, cve_id, titulo, cita, descripcion, confianza, nvd_verificado, severidad):
-    """Helper para guardar el hallazgo en la base de datos (usado por los tests)."""
     hallazgo = Hallazgo(
         cve_id=cve_id, titulo=titulo, cita_evidencia=cita,
         descripcion=descripcion, confianza=confianza,
@@ -45,7 +44,6 @@ def _registrar_hallazgo(db, *, cve_id, titulo, cita, descripcion, confianza, nvd
     )
     if db:
         db.add(hallazgo)
-        # ELIMINADO EL FLUSH AQUI. El llamador se encarga de setear caso_id y hacer flush.
     return hallazgo
 
 
@@ -59,7 +57,6 @@ def analizar_evidencia(
     hallazgos_persistidos = []
     puertos_confirmados = set()
 
-    # --- 1. VÍA DETERMINISTA (NVD por producto/versión) ---
     if herramienta == "nmap":
         puertos = parsear_nmap(resultado_tool.output)
         if not puertos:
@@ -117,7 +114,6 @@ def analizar_evidencia(
                         detalle={"cve_id": cve.cve_id, "nvd_verificado": True}
                     )
 
-    # --- 2. VÍA DEL LLM (Sugerencias) ---
     lineas_relevantes = []
     for linea in texto_para_ia.splitlines():
         if "open" in linea.lower() or "VERSION" in linea or "|_" in linea:
@@ -210,26 +206,50 @@ def analizar_evidencia(
 
 def identificar_dispositivos_red(db, caso_id, username, resultado_arp, resultado_nmap):
     equipos = []
+    
+    # 1. Agrupar los puertos de Nmap por IP
+    nmap_por_ip = {}
+    ip_actual = None
+    for linea in resultado_nmap.output.splitlines():
+        # Detectar el inicio del reporte de una IP
+        match_ip = re.search(r"Nmap scan report for (?:[^\s]+ \()?([\d\.]+)\)?", linea)
+        if match_ip:
+            ip_actual = match_ip.group(1)
+            nmap_por_ip[ip_actual] = []
+        elif "open" in linea.lower() and ip_actual:
+            nmap_por_ip[ip_actual].append(linea.strip())
+
+    # 2. Iterar por los equipos que encontró ARP
     for linea in resultado_arp.output.splitlines():
         match = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F:]{17})\s+(.+)", linea)
         if match:
             ip, mac, vendor = match.group(1), match.group(2), match.group(3)
-            tipo_heur = "Router / equipo de red" if "tp-link" in vendor.lower() else "Indeterminado"
-            puertos_abiertos = [l for l in resultado_nmap.output.splitlines() if "open" in l.lower()]
-            senales = f"Vendor: {vendor}\nPuertos:\n" + ("\n".join(puertos_abiertos) if puertos_abiertos else "Ninguno")
-            sugerencia = {"tipo": tipo_heur, "confianza": "alta" if tipo_heur != "Indeterminado" else "baja", "razon": "Heurística base"}
+            
+            # Solo tomar los puertos de ESTA IP específica
+            puertos_abiertos = nmap_por_ip.get(ip, [])
+            senales = "Puertos:\n" + ("\n".join(puertos_abiertos) if puertos_abiertos else "Ninguno")
+            
+            sugerencia = {"tipo": "Indeterminado", "confianza": "baja", "razon": "Heurística base"}
             
             if db:
-                sugerencia = clasificar_dispositivo(mac, senales)
+                sugerencia = clasificar_dispositivo(mac, vendor, senales)
+                
+                # Validación de alucinaciones básica
+                razon = sugerencia.get("razon", "").lower()
+                vendor_lower = vendor.lower()
+                if "apple" in razon and "apple" not in vendor_lower:
+                    sugerencia = {"tipo": "Indeterminado", "confianza": "baja", "razon": "El modelo alucinó el fabricante."}
+                
                 auditoria_service.registrar_evento(
                     db, caso_id=caso_id, tipo_evento=TipoEvento.HALLAZGO_IA_PROPUESTO,
                     descripcion=f"IA sugiere que dispositivo con MAC {mac} es: {sugerencia.get('tipo')}.",
                     actor_username=username,
-                    detalle={"mac": mac, "senales": senales, "sugerencia": sugerencia}
+                    detalle={"mac": mac, "vendor": vendor, "senales": senales, "sugerencia": sugerencia}
                 )
             
             equipos.append({
                 "ip": ip, "mac": mac, "vendor": vendor, "senales": senales,
-                "tipo": sugerencia.get("tipo", tipo_heur), "sugerencia": sugerencia
+                "tipo": sugerencia.get("tipo", "Indeterminado"), "sugerencia": sugerencia
             })
+            
     return equipos

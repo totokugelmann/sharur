@@ -17,7 +17,7 @@ Sos un analista forense de ciberseguridad.
 Tu tarea es leer la evidencia de Nmap y proponer hallazgos (CVEs o problemas).
 REGLA 1: Solo podes proponer un hallazgo si copias textualmente una cita de la evidencia.
 REGLA 2: Sé conciso. Cada descripción debe tener MÁXIMO 25 PALABRAS.
-REGLA 3: Si ves una versión de software específica (ej. vsftpd 2.3.4, Samba 3.0.20), investigá en tu conocimiento qué CVE le corresponde y ponelo en "cve_id". Si no sabés el CVE exacto, dejalo vacío.
+REGLA 3: NO inventes ni recuerdes CVEs. El sistema se encarga de buscar los CVEs exactos en la base de datos del NVD. Limitate a describir el problema o la configuración insegura.
 REGLA 4: Copia la cita exactamente como aparece. No inventes prefijos como "|_" si no están en la línea original.
 /no_think
 """
@@ -119,24 +119,19 @@ def normalize_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 def _norm_linea(s: str) -> str:
-    """Limpia los prefijos de nmap (|_, |, espacios) y pasa a minúsculas."""
     s = re.sub(r"^[\s|_]+", "", s)
     return re.sub(r"\s+", " ", s).strip().lower()
 
 def _norm_texto(texto: str) -> str:
-    """Limpia un bloque de texto completo uniendo todas sus líneas."""
     lineas = [_norm_linea(l) for l in texto.splitlines() if l.strip()]
     return " ".join(lineas)
 
 def find_quote_source(quote: str, evidence_blob: str) -> bool:
     if not quote or not quote.strip(): 
         return False
-        
-    # Normalizamos tanto la cita como la evidencia
     c = _norm_texto(quote.strip().strip('"').rstrip("."))
     if len(c) < 12: 
         return False
-        
     e = _norm_texto(evidence_blob)
     return c in e
 

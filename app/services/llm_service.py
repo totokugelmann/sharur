@@ -24,22 +24,22 @@ REGLA 4: Copia la cita exactamente como aparece. No inventes prefijos como "|_" 
 
 PROMPT_TRIAGE = """
 Sos un perito informático. Tu tarea es adivinar qué tipo de dispositivo es
-basándote en la dirección MAC y los puertos abiertos detectados en un escaneo.
+basándote en el fabricante (Vendor), la dirección MAC y los puertos abiertos.
 Reglas:
 1. Si ves el puerto 62078, es un dispositivo Apple (iPhone/iPad).
 2. Si ves puertos 8008, 8009 o 1900, es un Chromecast o Android TV.
-3. Si la MAC dice "Apple", es un dispositivo Apple.
-4. Si la MAC dice "Samsung", "LG", "Sony", es una Smart TV.
-5. Si no hay datos claros, di "Desconocido" con confianza "baja".
+3. Si el fabricante dice "Apple", es un dispositivo Apple.
+4. Si el fabricante dice "Samsung", "LG", "Sony", es una Smart TV.
+5. Si la MAC es aleatoria (ej. el segundo caracter es 2, 6, A o E), es un dispositivo móvil moderno (smartphone, tablet) con privacidad activada.
+6. REGLA DE ORO: Si el apartado "Puertos" dice "Ninguno" Y el fabricante es desconocido (Unknown), DEBES responder "Indeterminado" con confianza "baja". NO adivines.
 Responde ÚNICAMENTE en este formato JSON:
 {
-  "tipo": "string (ej. iPhone, Smart TV, Router, PC)",
+  "tipo": "string (ej. iPhone, Smart TV, Router, PC, Smartphone, Indeterminado)",
   "confianza": "alta|media|baja",
-  "razon": "string explicando por qué"
+  "razon": "string explicando qué regla aplicaste"
 }
 /no_think
 """
-
 
 def ask_ollama(evidence_blob: str) -> Optional[Dict[str, Any]]:
     schema = {
@@ -81,8 +81,8 @@ def ask_ollama(evidence_blob: str) -> Optional[Dict[str, Any]]:
     return resp.json()
 
 
-def clasificar_dispositivo(mac: str, senales: str) -> Dict[str, Any]:
-    evidence_blob = f"MAC: {mac}\nSEÑALES (Puertos):\n{senales}"
+def clasificar_dispositivo(mac: str, vendor: str, senales: str) -> Dict[str, Any]:
+    evidence_blob = f"FABRICANTE (Vendor): {vendor}\nMAC: {mac}\nSEÑALES (Puertos):\n{senales}"
     
     schema = {
         "type": "object",
@@ -112,7 +112,7 @@ def clasificar_dispositivo(mac: str, senales: str) -> Dict[str, Any]:
         return json.loads(match.group(0)) if match else {}
     except Exception as e:
         logger.warning(f"IA falló al clasificar dispositivo {mac}: {e}")
-        return {"tipo": "Desconocido", "confianza": "baja", "razon": "El modelo local no respondió o no pudo analizarlo."}
+        return {"tipo": "Indeterminado", "confianza": "baja", "razon": "El modelo local no respondió o no pudo analizarlo."}
 
 
 def normalize_whitespace(text: str) -> str:

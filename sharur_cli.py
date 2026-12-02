@@ -56,7 +56,7 @@ def menu_secretario(db, usuario) -> bool:
     if op == "1":
         caso = sesion.crear_caso(db, usuario)
         if caso: 
-            print(f"\n[+] Caso #{caso.id} creado y operador asignado exitosamente.")
+            print(f"\n[+] Caso #{caso.id} guardado con su orden y su operador.")
         return True
         
     return False

@@ -20,9 +20,10 @@ def crear_caso(db: Session, datos: dict, creado_por: str) -> Caso:
     except IntegrityError as e:
         db.rollback()
         error_msg = str(e.orig)
-        if "ix_casos_numero_causa" in error_msg:
+        # PostgreSQL nombra el índice (ix_casos_numero_causa) y la clave; SQLite, la columna (casos.numero_causa).
+        if "numero_causa" in error_msg:
             raise ValueError(f"Ya existe un caso con el expediente '{datos.get('numero_causa')}'.")
-        elif "ix_casos_numero_oficio" in error_msg:
+        elif "numero_oficio" in error_msg:
             raise ValueError(f"Ya existe un caso con el oficio '{datos.get('numero_oficio')}'.")
         else:
             raise ValueError("Error de integridad en la base de datos al crear el caso.")

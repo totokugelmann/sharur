@@ -2,7 +2,7 @@
 Sharur SAIC - app/cli/sesion.py
 """
 import getpass
-from datetime import datetime
+from datetime import date, datetime
 from sqlalchemy.orm import Session
 
 from app.models.caso import Caso
@@ -25,16 +25,6 @@ def _prompt_password(mensaje: str) -> str:
         password = getpass.getpass(f"{mensaje}: ")
         if password: return password
         print("[!] La contraseña no puede estar vacía.")
-
-
-def _prompt_fecha(mensaje: str) -> str:
-    while True:
-        fecha_str = input(f"{mensaje} (YYYY-MM-DD): ").strip()
-        try:
-            datetime.strptime(fecha_str, "%Y-%m-%d")
-            return fecha_str
-        except ValueError:
-            print("[!] Formato de fecha inválido. Usá YYYY-MM-DD.")
 
 
 def iniciar_sesion(db: Session) -> Usuario | None:
@@ -68,15 +58,87 @@ def iniciar_sesion(db: Session) -> Usuario | None:
     return None
 
 
+def _prompt_fecha(mensaje: str) -> str:
+    while True:
+        fecha_str = input(f"{mensaje} (AAAA-MM-DD): ").strip()
+        try:
+            datetime.strptime(fecha_str, "%Y-%m-%d")
+            return fecha_str
+        except ValueError:
+            print("[!] Formato de fecha inválido. Usá AAAA-MM-DD, por ejemplo 2026-12-01.")
+
+
+def _prompt_unico(db: Session, mensaje: str, columna, nombre: str) -> str:
+    """Pide un dato que no puede repetirse (expediente, oficio) y avisa antes de cargar la orden."""
+    while True:
+        valor = _prompt(mensaje)
+        if db.query(Caso).filter(columna == valor).first() is None:
+            return valor
+        print(f"[!] Ya existe un caso con {nombre} '{valor}'. Ingresá otro.")
+
+
 def crear_caso(db: Session, usuario: Usuario) -> Caso | None:
+    """
+    Alta de un caso con su orden y su operador. Primero se piden y validan
+    todos los datos; recién al confirmar se guarda todo junto
+    (orden_service.crear_caso_con_orden): si algo falla, no queda nada guardado.
+    """
+    operadores = (db.query(Usuario)
+                  .filter(Usuario.rol == RolUsuario.OPERADOR, Usuario.activo == True)  # noqa: E712
+                  .order_by(Usuario.id).all())
+    if not operadores:
+        print("\n[!] No hay operadores activos. Pedile al administrador que cree uno antes de cargar el caso:")
+        print("    sin operador el caso no se puede operar, y la asignación no se puede hacer después.")
+        return None
+
     print("\n" + "=" * 50)
     print("  NUEVO CASO Y CARGA DE ORDEN JUDICIAL")
     print("=" * 50)
+    numero_expediente = _prompt_unico(db, "Número de expediente", Caso.numero_causa, "el expediente")
+    numero_oficio = _prompt_unico(db, "Número de oficio", Caso.numero_oficio, "el oficio")
 
-    numero_expediente = _prompt("Número de expediente")
-    numero_oficio     = _prompt("Número de oficio")
+    print("\n=== DATOS DE LA ORDEN JUDICIAL (Art. 285) ===")
+    orden_datos = {
+        "numero_orden": _prompt("Número de la orden"),
+        "juez_firmante": _prompt("Juez firmante"),
+        "alcance": _prompt("Alcance descriptivo (Ej: Domicilio calle Falsa 123)"),
+        "imputado_identificacion": _prompt("Identificación del imputado"),
+        "fundamento": _prompt("Fundamento legal de la medida"),
+    }
+    while True:
+        desde = _prompt_fecha("Fecha de inicio de vigencia")
+        hasta = _prompt_fecha("Fecha de fin de vigencia")
+        try:
+            d, h = orden_service.validar_vigencia(desde, hasta)
+            break
+        except ValueError as exc:
+            print(f"[!] {exc}")
+    orden_datos.update(vigente_desde=desde, vigente_hasta=hasta)
+    if h < date.today():
+        print(f"[!] Atención: la orden venció el {h:%d/%m/%Y}. El sistema no va a permitir operar el caso.")
 
-    datos = {
+    print("\n=== ASIGNAR OPERADOR (no se puede cambiar después) ===")
+    for op in operadores:
+        print(f"  [{op.id}] {op.username}")
+    ids_validos = {op.id for op in operadores}
+    while True:
+        valor = _prompt("ID del operador", default=str(operadores[0].id))
+        if valor.isdigit() and int(valor) in ids_validos:
+            operador = next(op for op in operadores if op.id == int(valor))
+            break
+        print(f"[!] Elegí uno de los IDs de la lista: {', '.join(str(i) for i in sorted(ids_validos))}.")
+
+    print("\n--- Resumen ---")
+    print(f"  Expediente: {numero_expediente}   ·   Oficio: {numero_oficio}")
+    print(f"  Orden: {orden_datos['numero_orden']}   ·   Juez: {orden_datos['juez_firmante']}")
+    print(f"  Vigencia: {d:%d/%m/%Y} al {h:%d/%m/%Y}")
+    print(f"  Alcance: {orden_datos['alcance']}")
+    print(f"  Operador asignado: {operador.username}")
+    if input("\n¿Guardar el caso? (s/n): ").strip().lower() != "s":
+        print("[i] No se guardó nada.")
+        return None
+
+    datos_caso = {
         "numero_causa": numero_expediente,
         "numero_oficio": numero_oficio,
         "caratula": "",
@@ -84,47 +146,11 @@ def crear_caso(db: Session, usuario: Usuario) -> Caso | None:
         "fiscalia_interviniente": None,
         "descripcion": None,
     }
-
     try:
-        caso = caso_service.crear_caso(db, datos, creado_por=usuario.username)
-        db.commit()
-        db.refresh(caso)
-        
-        # --- CARGA DE LA ORDEN JUDICIAL ---
-        print("\n=== DATOS DE LA ORDEN JUDICIAL (Art. 285) ===")
-        orden_datos = {
-            "numero_orden": _prompt("Número de la orden"),
-            "juez_firmante": _prompt("Juez firmante"),
-            "alcance": _prompt("Alcance descriptivo (Ej: Domicilio calle Falsa 123)"),
-            "imputado_identificacion": _prompt("Identificación del imputado"),
-            "fundamento": _prompt("Fundamento legal de la medida"),
-            "vigente_desde": _prompt_fecha("Fecha de inicio de vigencia"),
-            "vigente_hasta": _prompt_fecha("Fecha de fin de vigencia"),
-        }
-        
-        orden_service.crear_orden(db, caso.id, orden_datos)
-        print("[+] Orden judicial cargada exitosamente.")
-        
-        # --- ASIGNACIÓN DE OPERADOR ---
-        operadores = db.query(Usuario).filter(Usuario.rol == RolUsuario.OPERADOR, Usuario.activo == True).all()
-        if operadores:
-            print("\n=== ASIGNAR OPERADOR ===")
-            for op in operadores:
-                print(f"  [{op.id}] {op.username}")
-            op_id = int(_prompt("ID del operador", default=str(operadores[0].id)))
-            
-            try:
-                orden_service.asignar_operador(db, caso.id, op_id, asignado_por=usuario.username)
-                print("[+] Operador asignado correctamente.")
-            except ValueError as e:
-                print(f"[!] {e}")
-        else:
-            print("\n[!] No hay operadores activos para asignar.")
-            
-        return caso
+        return orden_service.crear_caso_con_orden(
+            db, datos_caso, orden_datos, operador.id, creado_por=usuario.username)
     except ValueError as exc:
-        db.rollback()
-        print(f"\n[!] Error en la carga: {exc}")
+        print(f"\n[!] No se guardó el caso: {exc}")
         return None
 
 

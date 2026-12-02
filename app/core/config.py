@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     # Hace match con las credenciales del script scripts/init_db.sql
     DATABASE_URL: str = "postgresql+psycopg2://sharur_user:sharur_pass@localhost:5432/sharur_db"
 
+    # ── Hora oficial ─────────────────────────────────────────────
+    # La hora sale del servidor de base de datos (app/core/reloj.py); esta
+    # zona sólo define qué día es "hoy" para la vigencia de las órdenes.
+    ZONA_HORARIA: str = "America/Argentina/Buenos_Aires"
+
     # ── Roles (Para la futura gestión de usuarios) ───────────────
     ROLE_ADMIN: str = "admin"
     ROLE_OPERADOR: str = "operador"

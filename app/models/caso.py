@@ -1,7 +1,6 @@
 import enum
-from sqlalchemy import Boolean, Enum, ForeignKey, String, Text
+from sqlalchemy import Boolean, Enum, ForeignKey, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from app.core.utils import utc_now
 from app.models.base import Base
 from sqlalchemy import DateTime
 
@@ -31,7 +30,7 @@ class Caso(Base):
     activo: Mapped[bool] = mapped_column(Boolean, default=True)
 
     creado_por: Mapped[str] = mapped_column(String(128))
-    creado_en: Mapped["DateTime"] = mapped_column(DateTime(timezone=True), default=utc_now)
+    creado_en: Mapped["DateTime"] = mapped_column(DateTime(timezone=True), default=func.now())
 
     cerrado_en: Mapped["DateTime"] = mapped_column(DateTime(timezone=True), nullable=True)
     cerrado_por: Mapped[str] = mapped_column(String(128), nullable=True)

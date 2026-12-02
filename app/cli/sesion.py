@@ -2,9 +2,10 @@
 Sharur SAIC - app/cli/sesion.py
 """
 import getpass
-from datetime import date, datetime
+from datetime import datetime
 from sqlalchemy.orm import Session
 
+from app.core import reloj
 from app.models.caso import Caso
 from app.models.usuario import Usuario, RolUsuario, CasoOperador
 from app.services import caso_service, usuario_service, orden_service, reporte_service
@@ -114,7 +115,7 @@ def crear_caso(db: Session, usuario: Usuario) -> Caso | None:
         except ValueError as exc:
             print(f"[!] {exc}")
     orden_datos.update(vigente_desde=desde, vigente_hasta=hasta)
-    if h < date.today():
+    if h < reloj.hoy(db):
         print(f"[!] Atención: la orden venció el {h:%d/%m/%Y}. El sistema no va a permitir operar el caso.")
 
     print("\n=== ASIGNAR OPERADOR (no se puede cambiar después) ===")

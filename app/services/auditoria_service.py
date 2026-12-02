@@ -21,10 +21,12 @@ import hashlib
 import json
 from typing import Any, Dict, Optional
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.utils import utc_now
+from app.core import reloj
 from app.models.auditoria import EventoAuditoria, TipoEvento
+from app.models.caso import Caso
 
 
 def _calcular_hash_evento(
@@ -68,7 +70,17 @@ def registrar_evento(
     Debe llamarse dentro de la misma transaccion que la accion que
     se esta auditando cuando sea posible, para evitar huecos entre
     "la accion ocurrio" y "quedo registrada".
+
+    Concurrencia: antes de leer el ultimo evento se bloquea la fila del
+    caso (SELECT ... FOR UPDATE) hasta el commit. Dos escritores del
+    mismo caso (otra PC, otro hilo) se ponen en fila: el segundo espera,
+    lee el evento que el primero acaba de confirmar y encadena detras.
+    Sin el bloqueo, los dos tomaban la misma secuencia y el UNIQUE
+    (caso_id, secuencia) rechazaba al segundo, perdiendo su accion.
+    La hora es la del servidor de base de datos (app/core/reloj.py).
     """
+    db.execute(select(Caso.id).where(Caso.id == caso_id).with_for_update()).scalar_one()
+
     ultimo_evento = (
         db.query(EventoAuditoria)
         .filter(EventoAuditoria.caso_id == caso_id)
@@ -79,7 +91,7 @@ def registrar_evento(
     siguiente_secuencia = (ultimo_evento.secuencia + 1) if ultimo_evento else 1
     hash_anterior = ultimo_evento.hash_evento if ultimo_evento else None
 
-    timestamp = utc_now()
+    timestamp = reloj.ahora_utc(db)
     timestamp_iso = timestamp.isoformat()
     detalle_json = json.dumps(detalle, sort_keys=True, ensure_ascii=False) if detalle else None
 

@@ -8,11 +8,11 @@ la evidencia dura (validada por NVD) de las sugerencias de la IA.
 
 import html
 import os
-from datetime import datetime
 from typing import Optional
 
 from sqlalchemy.orm import Session
 
+from app.core import reloj
 from app.core.logging import logger
 from app.core.security import sha256_of_file
 from app.core.utils import utc_now
@@ -225,7 +225,7 @@ def exportar_informe(
         
     os.makedirs(_REPORTS_DIR, exist_ok=True)
     contenido = construir_html(db, caso)
-    marca = datetime.now().strftime("%Y%m%d_%H%M%S")
+    marca = reloj.ahora_local(db).strftime("%Y%m%d_%H%M%S")   # hora del servidor, no de la PC
     base = f"informe_caso_{caso.id}_{marca}"
 
     ruta_html = os.path.join(_REPORTS_DIR, base + ".html")

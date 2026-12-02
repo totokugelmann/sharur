@@ -6,7 +6,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.security import sha256_of_text
-from app.core.utils import utc_now
+from app.core import reloj
+from app.core.utils import ensure_aware_utc
 from app.models.auditoria import EventoAuditoria, TipoEvento
 from app.models.caso import Caso, EstadoCaso
 from app.services import auditoria_service
@@ -43,7 +44,10 @@ def _generar_reporte_final_hash(db: Session, caso: Caso) -> str:
         .order_by(EventoAuditoria.secuencia.asc())
         .all()
     )
-    fecha_cierre_exacta = caso.cerrado_en.isoformat() if caso.cerrado_en else utc_now().isoformat()
+    # Siempre en UTC: PostgreSQL devuelve cerrado_en en la zona horaria de la sesión
+    # (p. ej. -03:00 en un servidor en hora argentina) y el hash dejaba de recomputarse.
+    # Los hashes ya guardados se calcularon con +00:00, así que siguen coincidiendo.
+    fecha_cierre_exacta = ensure_aware_utc(caso.cerrado_en or reloj.ahora_utc(db)).isoformat()
     resumen = {
         "caso_id": caso.id,
         "numero_causa": caso.numero_causa,
@@ -62,7 +66,7 @@ def cerrar_caso(db: Session, caso: Caso, motivo_cierre: str, cerrado_por: str) -
 
     caso.motivo_cierre = motivo_cierre
     caso.cerrado_por = cerrado_por
-    caso.cerrado_en = utc_now()
+    caso.cerrado_en = reloj.ahora_utc(db)
     caso.estado = EstadoCaso.CERRADO_MANUAL
 
     auditoria_service.registrar_evento(

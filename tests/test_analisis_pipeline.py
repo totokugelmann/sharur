@@ -122,11 +122,3 @@ def test_llm_caido_conserva_los_hallazgos_de_nvd(monkeypatch, entorno):
 
     monkeypatch.setattr(svc, "proponer_hallazgos", caido)
     assert len(svc.analizar_evidencia(None, 1, "op", "nmap", tool)) == 1
-
-
-def test_inventario_de_dispositivos():
-    arp = SimpleNamespace(output="10.0.0.1\t00:11:22:33:44:55\tTP-LINK TECHNOLOGIES\n10.0.0.9\taa:bb:cc:dd:ee:ff\t(Unknown)\n")
-    nm = SimpleNamespace(output="Nmap scan report for 10.0.0.1\n80/tcp open http\n")
-    inv = svc.identificar_dispositivos_red(None, 1, "op", arp, nm)
-    assert inv[0]["ip"] == "10.0.0.1" and inv[0]["tipo"] == "Router / equipo de red"
-    assert inv[1]["tipo"] == "Indeterminado"

@@ -15,9 +15,7 @@ from app.services.cve_search_service import (
     ResultadoBusquedaCVE, CveEncontrado, ESTADO_VERIFICADO, ESTADO_NO_DISPONIBLE
 )
 from app.services.nmap_parser import parsear_nmap
-from app.services.llm_service import (
-    build_evidence_blob, find_quote_source, proponer_hallazgos, clasificar_dispositivo
-)
+from app.services.llm_service import build_evidence_blob, find_quote_source, proponer_hallazgos
 
 _MAPA_SEVERIDAD = {
     "critica": SeveridadHallazgo.CRITICA,
@@ -202,54 +200,3 @@ def analizar_evidencia(
             )
 
     return hallazgos_persistidos
-
-
-def identificar_dispositivos_red(db, caso_id, username, resultado_arp, resultado_nmap):
-    equipos = []
-    
-    # 1. Agrupar los puertos de Nmap por IP
-    nmap_por_ip = {}
-    ip_actual = None
-    for linea in resultado_nmap.output.splitlines():
-        # Detectar el inicio del reporte de una IP
-        match_ip = re.search(r"Nmap scan report for (?:[^\s]+ \()?([\d\.]+)\)?", linea)
-        if match_ip:
-            ip_actual = match_ip.group(1)
-            nmap_por_ip[ip_actual] = []
-        elif "open" in linea.lower() and ip_actual:
-            nmap_por_ip[ip_actual].append(linea.strip())
-
-    # 2. Iterar por los equipos que encontró ARP
-    for linea in resultado_arp.output.splitlines():
-        match = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F:]{17})\s+(.+)", linea)
-        if match:
-            ip, mac, vendor = match.group(1), match.group(2), match.group(3)
-            
-            # Solo tomar los puertos de ESTA IP específica
-            puertos_abiertos = nmap_por_ip.get(ip, [])
-            senales = "Puertos:\n" + ("\n".join(puertos_abiertos) if puertos_abiertos else "Ninguno")
-            
-            sugerencia = {"tipo": "Indeterminado", "confianza": "baja", "razon": "Heurística base"}
-            
-            if db:
-                sugerencia = clasificar_dispositivo(mac, vendor, senales)
-                
-                # Validación de alucinaciones básica
-                razon = sugerencia.get("razon", "").lower()
-                vendor_lower = vendor.lower()
-                if "apple" in razon and "apple" not in vendor_lower:
-                    sugerencia = {"tipo": "Indeterminado", "confianza": "baja", "razon": "El modelo alucinó el fabricante."}
-                
-                auditoria_service.registrar_evento(
-                    db, caso_id=caso_id, tipo_evento=TipoEvento.HALLAZGO_IA_PROPUESTO,
-                    descripcion=f"IA sugiere que dispositivo con MAC {mac} es: {sugerencia.get('tipo')}.",
-                    actor_username=username,
-                    detalle={"mac": mac, "vendor": vendor, "senales": senales, "sugerencia": sugerencia}
-                )
-            
-            equipos.append({
-                "ip": ip, "mac": mac, "vendor": vendor, "senales": senales,
-                "tipo": sugerencia.get("tipo", "Indeterminado"), "sugerencia": sugerencia
-            })
-            
-    return equipos

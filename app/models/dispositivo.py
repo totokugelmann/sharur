@@ -1,8 +1,7 @@
 import enum
-from sqlalchemy import DateTime, Enum, ForeignKey, String, Text
+from sqlalchemy import DateTime, Enum, ForeignKey, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.utils import utc_now
 from app.models.base import Base
 
 
@@ -25,7 +24,7 @@ class Dispositivo(Base):
     estado: Mapped[EstadoDispositivo] = mapped_column(Enum(EstadoDispositivo), default=EstadoDispositivo.PENDIENTE)
     motivo_descarte: Mapped[str] = mapped_column(Text, nullable=True)
     
-    creado_en: Mapped["DateTime"] = mapped_column(DateTime(timezone=True), default=utc_now)
+    creado_en: Mapped["DateTime"] = mapped_column(DateTime(timezone=True), default=func.now())
 
     # Relaciones
     orden: Mapped["Orden"] = relationship(back_populates="dispositivos")

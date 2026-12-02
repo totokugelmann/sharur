@@ -1,8 +1,8 @@
 """
 Sharur SAIC - app/services/gating_service.py
 """
-from datetime import date
 from sqlalchemy.orm import Session
+from app.core import reloj
 from app.models.caso import Caso, EstadoCaso
 from app.models.usuario import Usuario, RolUsuario, CasoOperador
 from app.models.dispositivo import Dispositivo, EstadoDispositivo
@@ -31,7 +31,7 @@ def evaluar_gating(db: Session, caso_id: int, usuario: Usuario, target_ip: str =
     if not orden:
         return _rechazar(db, caso_id, usuario, target_ip, "El caso no tiene una orden judicial cargada.")
 
-    hoy = date.today()
+    hoy = reloj.hoy(db)   # fecha del servidor, no de la PC del operador
     if hoy < orden.vigente_desde:
         return _rechazar(db, caso_id, usuario, target_ip, f"La orden judicial no está vigente aún. Comienza el {orden.vigente_desde.strftime('%d/%m/%Y')}.")
     if hoy > orden.vigente_hasta:

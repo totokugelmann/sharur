@@ -12,7 +12,7 @@ Ningun CVE queda guardado en un hallazgo sin verificacion en la NVD.
 """
 
 import re
-from typing import Optional
+from typing import Callable, Optional
 from sqlalchemy.orm import Session
 
 from app.core.logging import logger
@@ -102,8 +102,14 @@ def _completar(db, h, *, caso_id, dispositivo_id, herramienta, resultado_tool, n
 
 
 def analizar_evidencia(
-    db: Session, caso_id: int, username: str, herramienta: str, resultado_tool, dispositivo_id: Optional[int] = None
+    db: Session, caso_id: int, username: str, herramienta: str, resultado_tool, dispositivo_id: Optional[int] = None,
+    confirmar_parcial: Optional[Callable[[], None]] = None,
 ) -> list[Hallazgo]:
+    """
+    `confirmar_parcial`, si se pasa, se llama entre la vía NVD y la del modelo
+    (la web le pasa db.commit): lo confirmado por la NVD queda firme y el caso
+    no queda bloqueado mientras el modelo trabaja, que puede tardar minutos.
+    """
 
     if resultado_tool.status not in ("ok", "error"):
         return []
@@ -167,6 +173,9 @@ def analizar_evidencia(
                     detalle={"cve_id": cve.cve_id, "nvd_verificado": True, "cvss": cve.cvss_score,
                              "cita_evidencia": p.linea},
                 )
+
+    if confirmar_parcial is not None:
+        confirmar_parcial()
 
     # --- 2. VIA DEL MODELO LOCAL (sugerencias) ---
     lineas_relevantes = []

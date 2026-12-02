@@ -6,10 +6,9 @@ import enum
 from datetime import datetime
 from typing import Optional, TYPE_CHECKING
 
-from sqlalchemy import DateTime, Enum, Float, ForeignKey, String, Text
+from sqlalchemy import DateTime, Enum, Float, ForeignKey, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.utils import utc_now
 from app.models.base import Base
 
 if TYPE_CHECKING:
@@ -56,7 +55,7 @@ class Hallazgo(Base):
     nvd_verificado: Mapped[bool] = mapped_column(default=False)
     nvd_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
-    creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now())
 
     # Relación inversa (soluciona el error de SQLAlchemy)
     dispositivo: Mapped[Optional["Dispositivo"]] = relationship(back_populates="hallazgos")

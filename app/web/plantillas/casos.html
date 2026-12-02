@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block titulo %}Casos{% endblock %}
+{% block contenido %}
+<div class="encabezado">
+  <h1>{{ 'Mis casos' if usuario.rol.value == 'operador' else 'Casos' }}</h1>
+  {% if usuario.rol.value == 'secretario' %}<a class="boton principal" href="/casos/nuevo">Nuevo caso</a>{% endif %}
+</div>
+
+{% if not filas %}
+<section class="tarjeta">
+  <p>{{ 'No tenés casos asignados.' if usuario.rol.value == 'operador' else 'Todavía no hay casos cargados.' }}</p>
+</section>
+{% else %}
+<section class="tarjeta">
+  <table>
+    <thead><tr><th>#</th><th>Expediente</th><th>Oficio</th><th>Orden</th><th>Vigencia</th><th>Operador</th><th>Estado</th></tr></thead>
+    <tbody>
+    {% for f in filas %}
+      <tr>
+        <td><a href="/casos/{{ f.caso.id }}">{{ f.caso.id }}</a></td>
+        <td><a href="/casos/{{ f.caso.id }}">{{ f.caso.numero_causa }}</a></td>
+        <td>{{ f.caso.numero_oficio }}</td>
+        <td>{{ f.orden.numero_orden if f.orden else '—' }}</td>
+        <td>{% if f.caso.estado.value == 'abierto' %}<span class="estado {{ f.vigencia[1] }}">{{ f.vigencia[0] }}</span>{% else %}—{% endif %}</td>
+        <td>{{ f.operador }}</td>
+        <td>{% if f.caso.estado.value == 'abierto' %}<span class="estado bien">abierto</span>{% else %}<span class="estado">cerrado</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+{% endblock %}

@@ -1,12 +1,17 @@
-"""Que todos los modulos del CLI importen en una instalacion limpia."""
+"""Que todos los modulos importen en una instalacion limpia."""
 
 import importlib
 import pytest
 
 MODULOS = [
-    # CLI
-    "app.cli.menu_analisis",
-    "app.cli.sesion",
+    # Interfaz web y consola libre
+    "app.web.aplicacion",
+    "app.web.rutas_sesion",
+    "app.web.rutas_usuarios",
+    "app.web.rutas_casos",
+    "app.web.rutas_operacion",
+    "app.web.terminal",
+    "app.cli.consola",
     # Servicios Core
     "app.services.analisis_ia_service",
     "app.services.cve_search_service",
@@ -21,6 +26,7 @@ MODULOS = [
     "app.services.orden_service",
     "app.services.gating_service",
     "app.services.triage_service",
+    "app.services.red_service",
 ]
 
 

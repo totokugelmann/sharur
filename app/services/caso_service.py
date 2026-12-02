@@ -6,7 +6,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.security import sha256_of_text
-from app.core.utils import utc_now
+from app.core import reloj
+from app.core.utils import ensure_aware_utc
 from app.models.auditoria import EventoAuditoria, TipoEvento
 from app.models.caso import Caso, EstadoCaso
 from app.services import auditoria_service
@@ -20,9 +21,10 @@ def crear_caso(db: Session, datos: dict, creado_por: str) -> Caso:
     except IntegrityError as e:
         db.rollback()
         error_msg = str(e.orig)
-        if "ix_casos_numero_causa" in error_msg:
+        # PostgreSQL nombra el índice (ix_casos_numero_causa) y la clave; SQLite, la columna (casos.numero_causa).
+        if "numero_causa" in error_msg:
             raise ValueError(f"Ya existe un caso con el expediente '{datos.get('numero_causa')}'.")
-        elif "ix_casos_numero_oficio" in error_msg:
+        elif "numero_oficio" in error_msg:
             raise ValueError(f"Ya existe un caso con el oficio '{datos.get('numero_oficio')}'.")
         else:
             raise ValueError("Error de integridad en la base de datos al crear el caso.")
@@ -42,7 +44,10 @@ def _generar_reporte_final_hash(db: Session, caso: Caso) -> str:
         .order_by(EventoAuditoria.secuencia.asc())
         .all()
     )
-    fecha_cierre_exacta = caso.cerrado_en.isoformat() if caso.cerrado_en else utc_now().isoformat()
+    # Siempre en UTC: PostgreSQL devuelve cerrado_en en la zona horaria de la sesión
+    # (p. ej. -03:00 en un servidor en hora argentina) y el hash dejaba de recomputarse.
+    # Los hashes ya guardados se calcularon con +00:00, así que siguen coincidiendo.
+    fecha_cierre_exacta = ensure_aware_utc(caso.cerrado_en or reloj.ahora_utc(db)).isoformat()
     resumen = {
         "caso_id": caso.id,
         "numero_causa": caso.numero_causa,
@@ -54,6 +59,11 @@ def _generar_reporte_final_hash(db: Session, caso: Caso) -> str:
     return sha256_of_text(json.dumps(resumen, sort_keys=True))
 
 
+def recalcular_hash_final(db: Session, caso: Caso) -> str:
+    """Vuelve a calcular el hash final con lo que hay hoy en la base (para verificarlo, RF-09)."""
+    return _generar_reporte_final_hash(db, caso)
+
+
 def cerrar_caso(db: Session, caso: Caso, motivo_cierre: str, cerrado_por: str) -> Caso:
     # PUNTO 2: Validar que no esté cerrado
     if caso.estado in [EstadoCaso.CERRADO_MANUAL, EstadoCaso.CERRADO_AUTOMATICO]:
@@ -61,7 +71,7 @@ def cerrar_caso(db: Session, caso: Caso, motivo_cierre: str, cerrado_por: str) -
 
     caso.motivo_cierre = motivo_cierre
     caso.cerrado_por = cerrado_por
-    caso.cerrado_en = utc_now()
+    caso.cerrado_en = reloj.ahora_utc(db)
     caso.estado = EstadoCaso.CERRADO_MANUAL
 
     auditoria_service.registrar_evento(

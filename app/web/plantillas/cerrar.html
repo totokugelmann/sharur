@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block titulo %}Cerrar caso{% endblock %}
+{% block contenido %}
+<h1>Cerrar el caso #{{ caso.id }} · {{ caso.numero_causa }}</h1>
+<section class="tarjeta angosta">
+  {% if trabajo %}
+    <div class="aviso aviso-error">Hay un trabajo en curso ({{ trabajo.titulo }}): esperá a que termine.</div>
+  {% endif %}
+  <p>Al cerrar, el caso se sella con su hash final y ya no se puede operar ni agregar eventos.
+     Se genera el informe.</p>
+  {% if error %}<div class="aviso aviso-error" role="alert">{{ error }}</div>{% endif %}
+  <form method="post" action="/casos/{{ caso.id }}/cerrar" class="formulario">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Motivo del cierre
+      <textarea name="motivo" rows="3" required minlength="5">{{ motivo or '' }}</textarea>
+    </label>
+    <div class="acciones">
+      <a class="boton" href="/casos/{{ caso.id }}">Cancelar</a>
+      <button type="submit" class="peligro" {% if trabajo %}disabled{% endif %}>Cerrar y sellar el caso</button>
+    </div>
+  </form>
+</section>
+{% endblock %}

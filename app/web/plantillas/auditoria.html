@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block titulo %}Auditoría {{ caso.numero_causa }}{% endblock %}
+{% block contenido %}
+<div class="encabezado">
+  <h1>Auditoría del caso #{{ caso.id }} · {{ caso.numero_causa }}</h1>
+  <a class="boton" href="/casos/{{ caso.id }}">Volver al caso</a>
+</div>
+<section class="tarjeta">
+  <p class="nota">{{ eventos|length }} eventos, del primero al último. Cada uno encadena el hash del anterior.</p>
+  {% include "_eventos.html" %}
+</section>
+{% endblock %}

@@ -17,7 +17,7 @@ encadenado y verificacion.
 
 import enum
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import DDL, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint, event
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.utils import utc_now
@@ -42,6 +42,7 @@ class TipoEvento(str, enum.Enum):
     CASO_CERRADO_AUTOMATICO = "caso_cerrado_automatico"
     INFORME_EXPORTADO = "informe_exportado"
     TRIAGE_DECISION = "triage_decision"
+    RED_DE_TRABAJO = "red_de_trabajo"
 
 
 class EventoAuditoria(Base):
@@ -89,3 +90,22 @@ class EventoAuditoria(Base):
     hash_evento: Mapped[str] = mapped_column(String(64), index=True)
 
     caso: Mapped["Caso"] = relationship(back_populates="eventos_auditoria")
+
+
+# ── Tabla append-only (sólo PostgreSQL) ───────────────────────────
+# Mismo SQL que la migración 71e617bdef26. Se declara también acá para
+# que una base nueva creada desde los modelos (scripts/crear_esquema.py)
+# nazca con la protección, sin depender de recorrer las migraciones.
+event.listen(EventoAuditoria.__table__, "after_create", DDL("""
+    CREATE OR REPLACE FUNCTION prevent_audit_modification()
+    RETURNS trigger AS $$
+    BEGIN
+        RAISE EXCEPTION 'La tabla de auditoria es append-only. No se permite UPDATE ni DELETE.';
+    END;
+    $$ LANGUAGE plpgsql;
+""").execute_if(dialect="postgresql"))
+event.listen(EventoAuditoria.__table__, "after_create", DDL("""
+    CREATE TRIGGER trg_prevent_audit_modification
+    BEFORE UPDATE OR DELETE ON eventos_auditoria
+    FOR EACH ROW EXECUTE FUNCTION prevent_audit_modification();
+""").execute_if(dialect="postgresql"))

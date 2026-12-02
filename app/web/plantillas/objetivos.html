@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block titulo %}Objetivos {{ caso.numero_causa }}{% endblock %}
+{% block contenido %}
+<div class="encabezado">
+  <h1>Objetivos · caso #{{ caso.id }}</h1>
+  <a class="boton" href="/casos/{{ caso.id }}">Volver al caso</a>
+</div>
+
+{% if trabajo %}
+<div class="aviso aviso-info">En curso: <strong>{{ trabajo.titulo }}</strong> — {{ trabajo.etapa }}. <a href="/trabajos/{{ trabajo.id }}">Ver el avance</a></div>
+{% endif %}
+{% if pendientes %}
+<div class="aviso aviso-info">Hay {{ pendientes }} equipo(s) pendientes de decisión. <a href="/casos/{{ caso.id }}/triage">Ir al triage</a></div>
+{% endif %}
+
+{% if not filas %}
+<section class="tarjeta"><p>Todavía no hay equipos marcados como objetivo. <a href="/casos/{{ caso.id }}/triage">Hacé el triage</a>.</p></section>
+{% endif %}
+
+{% for f in filas %}
+<section class="tarjeta">
+  <div class="encabezado">
+    <h2>{{ f.d.identificador }} <span class="nota">· {{ f.tipo }} · {{ f.d.mac or 'sin MAC' }}</span></h2>
+    <form method="post" action="/casos/{{ caso.id }}/objetivos/{{ f.d.id }}/analizar" class="en-linea">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="principal" {% if trabajo %}disabled{% endif %}>{{ 'Escanear y analizar de nuevo' if f.escaneos else 'Escanear y analizar' }}</button>
+    </form>
+  </div>
+  <p class="nota">{{ f.escaneos }} escaneo(s) registrado(s). Escaneo nmap de servicios; después la NVD verifica las
+     versiones y el modelo local propone hallazgos que tienen que citar la evidencia.</p>
+  {% if f.hallazgos %}
+  <table>
+    <thead><tr><th>Título</th><th>Severidad</th><th>Confianza</th><th>CVE</th><th>Cita</th></tr></thead>
+    <tbody>{% for h in f.hallazgos %}
+      <tr>
+        <td>{{ h.titulo }}</td>
+        <td><span class="sev sev-{{ h.severidad.value }}">{{ h.severidad.value }}</span></td>
+        <td>{{ h.confianza.value }}</td>
+        <td>{% if h.cve_id %}{{ h.cve_id }}{% if h.nvd_verificado %} <span class="nota">NVD {{ h.nvd_score }}</span>{% endif %}{% else %}—{% endif %}</td>
+        <td><code>{{ h.cita_evidencia[:140] }}</code></td>
+      </tr>
+    {% endfor %}</tbody>
+  </table>
+  {% endif %}
+</section>
+{% endfor %}
+{% endblock %}

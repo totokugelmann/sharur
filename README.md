@@ -25,7 +25,7 @@ Sobre ese núcleo, la v2.0 activa los módulos de trabajo pericial que en el v1 
 - **Consola libre auditada** — ejecución interactiva de comandos con lista negra de binarios destructivos y de patrones de inyección, validación estricta del objetivo (bloquea ataques a terceros fuera del target) y registro de cada línea en la auditoría, autorizada o no.
 - **Informe del caso** — exportación a HTML (o PDF si hay motor instalado), con su propio hash SHA-256.
 
-Sharur sigue siendo una aplicación de línea de comandos, sin servicio web ni interfaz gráfica. Su arquitectura prevé la ejecución paralela del script principal y del motor de inteligencia artificial local en terminales independientes. La interfaz de consola se presenta con la biblioteca *Rich* (paneles, menús, tablas y colores); si *Rich* no está instalado, degrada automáticamente a texto plano sin interrumpir el flujo.
+Desde la versión final, Sharur se usa con una **interfaz web** que corre en la notebook del operador (`sharur_web.py`) y reemplaza a la CLI. Se entra con el navegador desde la propia notebook o, con HTTPS, desde las PCs de la red institucional (por ejemplo, el secretario carga la orden desde su PC). Cada rol ve sólo lo suyo: el administrador gestiona usuarios, el secretario carga y verifica casos, y el operador opera los casos que tiene asignados. La consola libre se abre en una terminal de la notebook. Instalación y uso: [`docs/WEB.md`](docs/WEB.md).
 
 Requisitos del catálogo que implementa el núcleo auditable: **RF-01** (crear caso), **RF-08** (auditoría encadenada), **RF-12** (cierre con hash final), **RNF-01** (tamper-evidence) y **RNF-02** (operación local por línea de comandos). La v2.0 amplía el alcance a los módulos de descubrimiento de red, análisis asistido por IA con validación contra NVD, consola auditada e informe del caso.
 
@@ -35,7 +35,7 @@ Requisitos del catálogo que implementa el núcleo auditable: **RF-01** (crear c
 
 Sharur corre en distribuciones Linux basadas en Debian (Debian, Ubuntu, Kali). Se verificó en Ubuntu 24.04 LTS y en Kali Linux rolling. Las tres herramientas base —**Python 3.12 o superior** (probado con 3.12 y 3.13), **Git 2.x** y **PostgreSQL 14 o superior**— no se dan por supuestas: su instalación es la sección 2 de `MANUAL.md`.
 
-Las dependencias de Python se instalan desde `requirements.txt`, con versión exacta: SQLAlchemy 2.1.8, pydantic 2.14.3, pydantic-settings 2.16.3, python-dotenv 1.2.4, psycopg2-binary 2.9.13, requests 2.34.2 (NVD y Ollama), rich 15.0.0 (presentación de la consola) y pytest 9.2.0.
+Las dependencias de Python se instalan desde `requirements.txt`, con versión exacta: SQLAlchemy 2.1.8, pydantic 2.14.3, pydantic-settings 2.16.3, python-dotenv 1.2.4, psycopg2-binary 2.9.13, alembic 1.19.1, bcrypt 5.0.0, FastAPI 0.163.1, Starlette 1.10.0, Uvicorn 0.54.0, Jinja2 3.1.6, python-multipart 0.0.33 e itsdangerous 2.2.0 (interfaz web), requests 2.34.2 (NVD y Ollama), y pytest 9.2.0 con httpx2 2.16.2 para las pruebas.
 
 **Herramientas de sistema** (para los módulos de red y la consola): `nmap`, `arp-scan` y `netdiscover`. En Kali vienen preinstaladas; en otras distribuciones se instalan con el gestor de paquetes (por ejemplo `sudo apt install nmap arp-scan netdiscover`). Varias requieren privilegios de red (`sudo` o *capabilities*). La consola libre también reconoce binarios de reconocimiento como `whois`, `dig` y `curl` si están presentes.
 
@@ -52,14 +52,17 @@ El procedimiento completo y probado en una máquina limpia está en **[`MANUAL.m
 Inicio rápido en una distribución basada en Debian (Debian, Ubuntu o Kali), para quien ya tiene PostgreSQL, nmap, arp-scan y netdiscover:
 
 ```bash
-git clone https://github.com/totokugelmann/sharur.git && cd sharur && git checkout v2.0.1
+git clone https://github.com/totokugelmann/sharur.git && cd sharur
 sudo -u postgres psql -f scripts/init_db.sql
 cp .env.example .env
 python3 -m venv venv && source venv/bin/activate && pip install -r requirements.txt
-sudo venv/bin/python sharur_cli.py
+python scripts/crear_esquema.py
+python scripts/crear_admin.py
+sudo scripts/web/permisos_herramientas.sh
+python sharur_web.py            # y en el navegador: http://127.0.0.1:8443
 ```
 
-El `.env.example` ya apunta a la base que crea `scripts/init_db.sql`, de modo que no requiere ediciones; el `.env` real no se versiona. Con el entorno virtual activado, `pytest -q` debe informar `51 passed`.
+El `.env.example` ya apunta a la base que crea `scripts/init_db.sql`; el `.env` real no se versiona. La web no se inicia como root: las herramientas de red usan los permisos que da `permisos_herramientas.sh`. Con el entorno virtual activado, `pytest -q` debe informar `138 passed, 3 skipped` (las 3 de PostgreSQL real corren con `SHARUR_TEST_PG_URL`).
 
 ---
 

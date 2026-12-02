@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block titulo %}Confirmar triage{% endblock %}
+{% block contenido %}
+<h1>Confirmá el triage · caso #{{ caso.id }}</h1>
+<section class="tarjeta">
+  <p>Cada decisión queda en la cadena y no se puede cambiar después.</p>
+  <table>
+    <thead><tr><th>IP</th><th>Decisión</th><th>Motivo</th></tr></thead>
+    <tbody>
+    {% for d, objetivo, motivo in decisiones %}
+      <tr>
+        <td>{{ d.identificador }}</td>
+        <td>{% if objetivo %}<span class="estado bien">objetivo</span>{% else %}<span class="estado">descartado</span>{% endif %}</td>
+        <td>{{ motivo or '—' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+<form method="post" action="/casos/{{ caso.id }}/triage/decidir" class="acciones">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% for clave, valor in valores.items() %}<input type="hidden" name="{{ clave }}" value="{{ valor }}">{% endfor %}
+  <button type="submit" name="accion" value="corregir">Corregir</button>
+  <button type="submit" name="accion" value="confirmar" class="principal">Confirmar y registrar</button>
+</form>
+{% endblock %}

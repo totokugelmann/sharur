@@ -25,6 +25,28 @@ class Settings(BaseSettings):
     # Hace match con las credenciales del script scripts/init_db.sql
     DATABASE_URL: str = "postgresql+psycopg2://sharur_user:sharur_pass@localhost:5432/sharur_db"
 
+    # ── Hora oficial ─────────────────────────────────────────────
+    # La hora sale del servidor de base de datos (app/core/reloj.py); esta
+    # zona sólo define qué día es "hoy" para la vigencia de las órdenes.
+    ZONA_HORARIA: str = "America/Argentina/Buenos_Aires"
+
+    # ── Interfaz web (sharur_web.py) ─────────────────────────────
+    # 127.0.0.1: sólo desde la notebook. 0.0.0.0: también desde la red
+    # local; en ese caso exige HTTPS (certificado y clave).
+    WEB_HOST: str = "127.0.0.1"
+    WEB_PUERTO: int = 8443
+    WEB_CERTIFICADO: str = ""
+    WEB_CLAVE_CERTIFICADO: str = ""
+    # Redes desde las que se acepta una conexión, separadas por coma. Durante
+    # un procedimiento por VPN, la red del imputado NO tiene que estar acá.
+    WEB_REDES_PERMITIDAS: str = "127.0.0.1/32,::1/128"
+    # Firma de la cookie de sesión. Vacía: se genera al iniciar (las sesiones
+    # se pierden cada vez que se reinicia la web).
+    WEB_SECRET_KEY: str = ""
+    WEB_INACTIVIDAD_MINUTOS: int = 30
+    # Terminal para la consola libre. Vacío: se busca una instalada.
+    WEB_TERMINAL: str = ""
+
     # ── Roles (Para la futura gestión de usuarios) ───────────────
     ROLE_ADMIN: str = "admin"
     ROLE_OPERADOR: str = "operador"

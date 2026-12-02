@@ -1,8 +1,7 @@
 import enum
 from datetime import datetime
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, String
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, String, func
 from sqlalchemy.orm import Mapped, mapped_column
-from app.core.utils import utc_now
 from app.models.base import Base
 
 
@@ -20,7 +19,7 @@ class Usuario(Base):
     password_hash: Mapped[str] = mapped_column(String(256))
     rol: Mapped[RolUsuario] = mapped_column(Enum(RolUsuario), default=RolUsuario.OPERADOR)
     activo: Mapped[bool] = mapped_column(Boolean, default=True)
-    creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now())
 
 
 class CasoOperador(Base):
@@ -33,4 +32,4 @@ class CasoOperador(Base):
     
     # Campos para auditar la asignación
     asignado_por: Mapped[str] = mapped_column(String(128))
-    asignado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    asignado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now())

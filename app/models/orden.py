@@ -1,9 +1,8 @@
 import enum
 from datetime import datetime, date
-from sqlalchemy import Date, DateTime, Enum, ForeignKey, String, Text
+from sqlalchemy import Date, DateTime, Enum, ForeignKey, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.utils import utc_now
 from app.models.base import Base
 
 
@@ -34,7 +33,7 @@ class Orden(Base):
     fundamento: Mapped[str] = mapped_column(Text)
     
     estado: Mapped[EstadoOrden] = mapped_column(Enum(EstadoOrden), default=EstadoOrden.VIGENTE)
-    creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now())
 
     # Relaciones
     caso: Mapped["Caso"] = relationship(back_populates="ordenes")

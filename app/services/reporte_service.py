@@ -8,6 +8,7 @@ la evidencia dura (validada por NVD) de las sugerencias de la IA.
 
 import html
 import os
+import re
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -111,6 +112,23 @@ def _tabla_auditoria(eventos: list[EventoAuditoria]) -> str:
     )
 
 
+def _tabla_redes(eventos: list[EventoAuditoria]) -> str:
+    """Desde qué red se hizo la detección: la elige el operador y queda como evento RED_DE_TRABAJO."""
+    import json
+    redes = [e for e in eventos if e.tipo_evento == TipoEvento.RED_DE_TRABAJO]
+    if not redes:
+        return "<p><em>No se registró la red de trabajo (detección hecha con una versión anterior, o sin detección).</em></p>"
+    filas = []
+    for e in redes:
+        d = json.loads(e.detalle_json or "{}")
+        filas.append(
+            f"<tr><td>{_e(e.timestamp_iso)}</td><td>{_e(d.get('nombre'))}</td>"
+            f"<td>{_e(d.get('ip'))}/{_e(d.get('prefijo'))}</td><td>{_e(d.get('a_escanear'))}</td>"
+            f"<td>{_e(d.get('gateway') or '-')}</td><td>{_e(e.actor_username)}</td></tr>")
+    return ("<table><tr><th>Momento (UTC)</th><th>Interfaz</th><th>IP de la estación</th><th>Red escaneada</th>"
+            "<th>Puerta de enlace</th><th>Operador</th></tr>" + "".join(filas) + "</table>")
+
+
 def construir_html(db: Session, caso: Caso) -> str:
     # 1. Obtener datos relacionales
     orden = caso.ordenes[0] if caso.ordenes else None
@@ -195,6 +213,8 @@ def construir_html(db: Session, caso: Caso) -> str:
 <p>Basado en {len(evidencia_dura)} hallazgo(s) validado(s) por el NIST (NVD).</p>
 
 <h2>3. Triage de la Red Local</h2>
+<p><strong>Red de trabajo</strong> (interfaz elegida por el operador para la detección):</p>
+{_tabla_redes(eventos)}
 {_tabla_triage(dispositivos)}
 
 <h2>4. Evidencia Confirmada (Validada por NVD)</h2>
@@ -214,11 +234,28 @@ def construir_html(db: Session, caso: Caso) -> str:
 </body></html>"""
 
 
+def informes_del_caso(caso_id: int) -> list[str]:
+    """Nombres de los informes generados para el caso, del más nuevo al más viejo."""
+    if not os.path.isdir(_REPORTS_DIR):
+        return []
+    patron = re.compile(rf"^informe_caso_{int(caso_id)}_\d{{8}}_\d{{6}}\.(html|pdf)$")
+    return sorted((n for n in os.listdir(_REPORTS_DIR) if patron.match(n)), reverse=True)
+
+
+def ruta_informe(caso_id: int, archivo: str) -> Optional[str]:
+    """Ruta del informe pedido sólo si es uno de los de ese caso (nunca una ruta arbitraria)."""
+    if archivo not in informes_del_caso(caso_id):
+        return None
+    return os.path.join(_REPORTS_DIR, archivo)
+
+
 def exportar_informe(
-    db: Session, caso: Caso, formato: str = "html", registrar: Optional[bool] = None
+    db: Session, caso: Caso, formato: str = "html", registrar: Optional[bool] = None,
+    actor: Optional[str] = None,
 ) -> dict:
     """
     Genera el informe del caso. Devuelve {'ruta', 'formato', 'hash_sha256'}.
+    `actor` es quien lo pidió (por defecto, quien creó el caso).
     """
     if registrar is None:
         registrar = caso.estado == EstadoCaso.ABIERTO
@@ -252,7 +289,7 @@ def exportar_informe(
             auditoria_service.registrar_evento(
                 db, caso_id=caso.id, tipo_evento=TipoEvento.INFORME_EXPORTADO,
                 descripcion=f"Informe exportado ({formato_final}).",
-                actor_username=caso.creado_por,
+                actor_username=actor or caso.creado_por,
                 detalle={"archivo": os.path.basename(ruta_final), "hash_sha256": hash_archivo},
             )
             auditado = True

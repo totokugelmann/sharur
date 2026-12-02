@@ -1,0 +1,488 @@
+"""Interfaz web: seguridad, roles, alta de caso, triage, objetivos, cierre, informe, verificación y consola."""
+import re
+from datetime import date, timedelta
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+from starlette.testclient import TestClient
+
+import app.models  # noqa: F401
+from app.core.config import get_settings
+from app.core.security import hash_password
+from app.models.auditoria import EventoAuditoria, TipoEvento
+from app.models.base import Base
+from app.models.caso import Caso, EstadoCaso
+from app.models.dispositivo import Dispositivo, EstadoDispositivo
+from app.models.usuario import CasoOperador, RolUsuario, Usuario
+from app.services import (analisis_ia_service, auditoria_service, orden_service, red_service, reporte_service,
+                          tools_service)
+from app.services.tools_service import ToolResult
+from app.web import rutas_sesion, terminal
+from app.web.aplicacion import crear_app
+from app.web.trabajos import GestorTrabajos
+
+CLAVE = "clave-de-prueba"
+HASH = hash_password(CLAVE)
+HOY = date.today()
+
+ARP = ("192.168.1.1\t84:c6:65:00:00:01\t(Unknown)\n"
+       "192.168.1.2\t52:74:45:00:00:02\t(Unknown: locally administered)\n"
+       "192.168.1.36\t94:3c:96:00:00:36\tSagemcom Broadband SAS\n")
+NMAP_RED = ("Nmap scan report for 192.168.1.1\n80/tcp open http\n\n"
+            "Nmap scan report for 192.168.1.2\n62078/tcp open iphone-sync\n\n"
+            "Nmap scan report for 192.168.1.36\n8008/tcp open http\n8009/tcp open ajp13\n")
+NMAP_OBJ = "Nmap scan report for 192.168.1.2\nPORT      STATE SERVICE VERSION\n62078/tcp open  iphone-sync\n"
+ETH0 = red_service.Interfaz(nombre="eth0", ip="192.168.1.31", prefijo=24, red="192.168.1.0/24",
+                            a_escanear="192.168.1.0/24", gateway="192.168.1.1", ruta_por_defecto=False,
+                            mac="02:00:00:00:00:31", capa2=True, activa=True)
+TUN0 = red_service.Interfaz(nombre="tun0", ip="10.8.0.2", prefijo=24, red="10.8.0.0/24", a_escanear="10.8.0.0/24",
+                            gateway=None, ruta_por_defecto=False, mac="", capa2=False, activa=True)
+
+
+class Entorno:
+    def __init__(self, app, sesiones):
+        self.app, self.sesiones = app, sesiones
+        self.comandos = []
+        self.terminales = []
+
+    def cliente(self, ip="127.0.0.1"):
+        return TestClient(self.app, client=(ip, 50000))
+
+    def db(self):
+        return self.sesiones()
+
+
+@pytest.fixture
+def entorno(tmp_path, monkeypatch):
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(eng)
+    sesiones = sessionmaker(bind=eng)
+    db = sesiones()
+    for i, (nombre, rol, activo) in enumerate([("admin", RolUsuario.ADMIN, True), ("secre", RolUsuario.SECRETARIO, True),
+                                                ("op1", RolUsuario.OPERADOR, True), ("op2", RolUsuario.OPERADOR, True),
+                                                ("baja", RolUsuario.OPERADOR, False)], 1):
+        db.add(Usuario(id=i, username=nombre, password_hash=HASH, rol=rol, activo=activo))
+    db.commit()
+    db.close()
+
+    monkeypatch.setattr(reporte_service, "_REPORTS_DIR", str(tmp_path / "reports"))
+    config = get_settings().model_copy(update={
+        "WEB_SECRET_KEY": "x" * 40, "WEB_REDES_PERMITIDAS": "127.0.0.1/32,::1/128,192.168.10.0/24",
+        "EVIDENCE_STORAGE_DIR": str(tmp_path / "evidencia")})
+    app = crear_app(sesiones=sesiones, config=config, trabajos=GestorTrabajos(sesiones, sincrono=True))
+    e = Entorno(app, sesiones)
+    app.state.abrir_terminal = lambda caso_id, usuario, preferida="": e.terminales.append((caso_id, usuario))
+
+    # Herramientas simuladas: nunca se escanea una red real en las pruebas.
+    def correr(command, tool_name, timeout=120):
+        e.comandos.append(command)
+        salida = ARP if command[0] == "arp-scan" else (NMAP_RED if "-Pn" in command else NMAP_OBJ)
+        return ToolResult(tool=tool_name, command=command, status="ok", output=salida, stderr="",
+                          duration_seconds=0.1, timeout_seconds=timeout, evidence_hash="h" * 64)
+    monkeypatch.setattr(tools_service, "_run_tool", correr)
+    monkeypatch.setattr(tools_service, "con_permisos_de_red", lambda nombre: True)
+    monkeypatch.setattr(tools_service, "ruta_herramienta", lambda nombre: f"/usr/bin/{nombre}")
+    monkeypatch.setattr(red_service, "interfaces", lambda: [ETH0, TUN0])
+    return e
+
+
+def csrf(cliente, url="/ingresar"):
+    return re.search(r'name="csrf" value="([^"]+)"', cliente.get(url).text).group(1)
+
+
+def ingresar(e, nombre, ip="127.0.0.1"):
+    c = e.cliente(ip)
+    r = c.post("/ingresar", data={"csrf": csrf(c), "usuario": nombre, "clave": CLAVE}, follow_redirects=False)
+    assert r.status_code == 303, r.text
+    return c
+
+
+def crear_caso(e, operador_id=3, desde=None, hasta=None, exp="EXP-W1"):
+    db = e.db()
+    caso = orden_service.crear_caso_con_orden(
+        db, {"numero_causa": exp, "numero_oficio": f"OF-{exp}", "caratula": "", "juzgado_interviniente": "",
+             "fiscalia_interviniente": None, "descripcion": None},
+        {"numero_orden": "O-1", "juez_firmante": "Juez", "alcance": "Domicilio", "imputado_identificacion": "Imp",
+         "fundamento": "Art. 285", "vigente_desde": (desde or HOY - timedelta(days=1)).isoformat(),
+         "vigente_hasta": (hasta or HOY + timedelta(days=10)).isoformat()}, operador_id, "secre")
+    caso_id = caso.id
+    db.close()
+    return caso_id
+
+
+def eventos(e, caso_id, tipo=None):
+    db = e.db()
+    q = db.query(EventoAuditoria).filter_by(caso_id=caso_id)
+    if tipo:
+        q = q.filter_by(tipo_evento=tipo)
+    res = q.order_by(EventoAuditoria.secuencia).all()
+    db.close()
+    return res
+
+
+# ── Seguridad ───────────────────────────────────────────────────────
+def test_fuera_de_las_redes_permitidas_no_se_atiende(entorno):
+    r = entorno.cliente("10.9.9.9").get("/ingresar")
+    assert r.status_code == 403 and "no tiene acceso" in r.text
+    assert entorno.cliente("192.168.10.7").get("/ingresar").status_code == 200
+
+
+def test_cabeceras_y_cookie_de_sesion(entorno):
+    c = entorno.cliente()
+    r = c.get("/ingresar")
+    assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    assert r.headers["x-frame-options"] == "DENY" and r.headers["cache-control"] == "no-store"
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie
+
+
+def test_ingreso_salida_y_clave_incorrecta(entorno):
+    c = entorno.cliente()
+    r = c.post("/ingresar", data={"csrf": csrf(c), "usuario": "secre", "clave": "otra"})
+    assert r.status_code == 401 and "incorrectos" in r.text
+    c = ingresar(entorno, "secre")
+    assert c.get("/", follow_redirects=False).headers["location"] == "/casos"
+    c.post("/salir", data={"csrf": csrf(c, "/casos")})
+    assert c.get("/casos", follow_redirects=False).headers["location"].startswith("/ingresar")
+
+
+def test_usuario_dado_de_baja_no_ingresa(entorno):
+    c = entorno.cliente()
+    assert c.post("/ingresar", data={"csrf": csrf(c), "usuario": "baja", "clave": CLAVE}).status_code == 401
+
+
+def test_bloqueo_tras_varios_intentos_fallidos(entorno):
+    c = entorno.cliente()
+    for _ in range(5):
+        c.post("/ingresar", data={"csrf": csrf(c), "usuario": "op1", "clave": "mal"})
+    r = c.post("/ingresar", data={"csrf": csrf(c), "usuario": "op1", "clave": CLAVE})
+    assert r.status_code == 429 and "Demasiados intentos" in r.text
+
+
+def test_sin_sesion_redirige_y_vuelve_a_la_pagina_pedida(entorno):
+    c = entorno.cliente()
+    r = c.get("/casos", follow_redirects=False)
+    assert r.headers["location"] == "/ingresar?siguiente=/casos"
+    r = c.post("/ingresar", data={"csrf": csrf(c), "usuario": "secre", "clave": CLAVE, "siguiente": "//otro.sitio"},
+               follow_redirects=False)
+    assert r.headers["location"] == "/"
+
+
+def test_destino_seguro():
+    assert rutas_sesion._destino_seguro("/casos/3") == "/casos/3"
+    for malo in ("//evil.com", "https://evil.com", "/\\evil.com", ""):
+        assert rutas_sesion._destino_seguro(malo) == "/"
+
+
+def test_formulario_sin_csrf_se_rechaza(entorno):
+    c = ingresar(entorno, "admin")
+    r = c.post("/usuarios", data={"nombre": "nuevo", "clave": "12345678", "clave2": "12345678", "rol": "operador"})
+    assert r.status_code == 403
+    db = entorno.db()
+    assert db.query(Usuario).filter_by(username="nuevo").first() is None
+    db.close()
+
+
+def test_cada_rol_ve_solo_lo_suyo(entorno):
+    assert ingresar(entorno, "op1").get("/usuarios").status_code == 403
+    assert ingresar(entorno, "secre").get("/usuarios").status_code == 403
+    assert ingresar(entorno, "admin").get("/casos").status_code == 403
+    assert ingresar(entorno, "op1").get("/casos/nuevo").status_code == 403
+
+
+# ── Usuarios ────────────────────────────────────────────────────────
+def test_admin_crea_usuarios_con_validaciones(entorno):
+    c = ingresar(entorno, "admin")
+    t = csrf(c, "/usuarios")
+    r = c.post("/usuarios", data={"csrf": t, "nombre": "x", "clave": "corta", "clave2": "corta", "rol": "admin"})
+    assert r.status_code == 400 and "de 3 a 32" in r.text and "al menos 8" in r.text and "Elegí el rol" in r.text
+    r = c.post("/usuarios", data={"csrf": t, "nombre": "op1", "clave": "12345678", "clave2": "12345678", "rol": "operador"})
+    assert "Ya existe el usuario" in r.text
+    r = c.post("/usuarios", data={"csrf": t, "nombre": "op3", "clave": "12345678", "clave2": "12345679", "rol": "operador"})
+    assert "no coinciden" in r.text
+    r = c.post("/usuarios", data={"csrf": t, "nombre": "op3", "clave": "12345678", "clave2": "12345678", "rol": "operador"})
+    assert "Usuario &#39;op3&#39; creado" in r.text or "Usuario 'op3' creado" in r.text
+
+
+def test_baja_corta_la_sesion_y_avisa_casos_abiertos(entorno):
+    crear_caso(entorno)
+    operador = ingresar(entorno, "op1")
+    assert operador.get("/casos").status_code == 200
+    admin = ingresar(entorno, "admin")
+    r = admin.post("/usuarios/3/baja", data={"csrf": csrf(admin, "/usuarios")})
+    assert "dado de baja" in r.text and "EXP-W1" in r.text
+    assert operador.get("/casos", follow_redirects=False).headers["location"].startswith("/ingresar")
+    r = admin.post("/usuarios/1/baja", data={"csrf": csrf(admin, "/usuarios")})
+    assert "No podés darte de baja" in r.text
+
+
+# ── Alta de caso ────────────────────────────────────────────────────
+def _alta(desde, hasta, operador="3", **extra):
+    datos = {"numero_causa": "EXP-N1", "numero_oficio": "OF-N1", "caratula": "Carátula", "juzgado_interviniente": "J1",
+             "fiscalia_interviniente": "", "numero_orden": "O-9", "juez_firmante": "Juez", "alcance": "Domicilio",
+             "imputado_identificacion": "Imp", "fundamento": "Art. 285", "vigente_desde": desde,
+             "vigente_hasta": hasta, "operador_id": operador}
+    datos.update(extra)
+    return datos
+
+
+def test_alta_de_caso_se_revisa_antes_de_guardar(entorno):
+    c = ingresar(entorno, "secre")
+    t = csrf(c, "/casos/nuevo")
+    datos = _alta(HOY.isoformat(), (HOY + timedelta(days=5)).isoformat())
+    r = c.post("/casos/nuevo", data={**datos, "csrf": t, "accion": "revisar"})
+    assert r.status_code == 200 and "Revisá el caso" in r.text and "op1" in r.text
+    db = entorno.db()
+    assert db.query(Caso).count() == 0
+    db.close()
+    r = c.post("/casos/nuevo", data={**datos, "csrf": t, "accion": "guardar"})
+    assert "guardado con su orden" in r.text
+    db = entorno.db()
+    caso = db.query(Caso).one()
+    assert caso.caratula == "Carátula" and caso.juzgado_interviniente == "J1" and caso.fiscalia_interviniente is None
+    assert [e.tipo_evento for e in eventos(entorno, caso.id)] == [TipoEvento.CASO_CREADO, TipoEvento.ORDEN_CARGADA]
+    db.close()
+
+
+def test_alta_rechaza_fechas_invertidas_operador_invalido_y_repetidos(entorno):
+    crear_caso(entorno, exp="EXP-N1")
+    c = ingresar(entorno, "secre")
+    t = csrf(c, "/casos/nuevo")
+    r = c.post("/casos/nuevo", data={**_alta("2026-12-31", "2026-12-01", operador="2"), "csrf": t, "accion": "guardar"})
+    assert r.status_code == 400
+    assert "antes de empezar" in r.text and "no tiene rol de operador" in r.text and "Ya existe un caso" in r.text
+    r = c.post("/casos/nuevo", data={**_alta(HOY.isoformat(), HOY.isoformat(), operador="5", numero_causa="EXP-N2",
+                                             numero_oficio="OF-N2"), "csrf": t, "accion": "guardar"})
+    assert "dado de baja" in r.text
+    db = entorno.db()
+    assert db.query(Caso).count() == 1
+    db.close()
+
+
+# ── Detalle y acceso ────────────────────────────────────────────────
+def test_operador_solo_ve_sus_casos(entorno):
+    caso_id = crear_caso(entorno)
+    assert ingresar(entorno, "op1").get(f"/casos/{caso_id}").status_code == 200
+    otro = ingresar(entorno, "op2")
+    assert otro.get(f"/casos/{caso_id}").status_code == 404
+    assert "EXP-W1" not in otro.get("/casos").text
+    assert ingresar(entorno, "secre").get(f"/casos/{caso_id}").status_code == 200
+
+
+# ── Triage ──────────────────────────────────────────────────────────
+def _detectar(c, caso_id, interfaz="eth0"):
+    return c.post(f"/casos/{caso_id}/triage/detectar", data={"csrf": csrf(c, f"/casos/{caso_id}/triage"),
+                                                              "interfaz": interfaz})
+
+
+def test_triage_completo_desde_la_web(entorno):
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    r = _detectar(c, caso_id)
+    assert "Terminado" in r.text and "3 equipo(s) detectado(s)" in r.text
+
+    arp, nmap = entorno.comandos
+    assert arp == ["arp-scan", "-I", "eth0", "192.168.1.0/24"]
+    assert "-e" in nmap and "eth0" in nmap and "-Pn" in nmap and nmap[-3:] == ["192.168.1.1", "192.168.1.2", "192.168.1.36"]
+    red, = eventos(entorno, caso_id, TipoEvento.RED_DE_TRABAJO)
+    assert '"nombre": "eth0"' in red.detalle_json and '"gateway": "192.168.1.1"' in red.detalle_json
+
+    db = entorno.db()
+    ids = {d.identificador: d.id for d in db.query(Dispositivo).all()}
+    db.close()
+    t = csrf(c, f"/casos/{caso_id}/triage")
+    incompleto = {"csrf": t, f"d{ids['192.168.1.2']}": "objetivo", f"d{ids['192.168.1.1']}": "descartar"}
+    r = c.post(f"/casos/{caso_id}/triage/decidir", data=incompleto)
+    assert r.status_code == 400 and "192.168.1.36: falta decidir" in r.text and "192.168.1.1: elegí el motivo" in r.text
+
+    decisiones = {"csrf": t, f"d{ids['192.168.1.2']}": "objetivo",
+                  f"d{ids['192.168.1.1']}": "descartar", f"m{ids['192.168.1.1']}": "0",
+                  f"d{ids['192.168.1.36']}": "descartar", f"m{ids['192.168.1.36']}": "otro",
+                  f"o{ids['192.168.1.36']}": "Televisor del living"}
+    r = c.post(f"/casos/{caso_id}/triage/decidir", data={**decisiones, "accion": "revisar"})
+    assert "Confirmá el triage" in r.text and "Televisor del living" in r.text
+    assert eventos(entorno, caso_id, TipoEvento.TRIAGE_DECISION) == []
+    r = c.post(f"/casos/{caso_id}/triage/decidir", data={**decisiones, "accion": "confirmar"})
+    assert "1 objetivo(s), 2 descartado(s)" in r.text
+    assert len(eventos(entorno, caso_id, TipoEvento.TRIAGE_DECISION)) == 3
+    db = entorno.db()
+    assert auditoria_service.verificar_cadena(db, caso_id)["integra"]
+    informe = reporte_service.construir_html(db, db.get(Caso, caso_id))
+    db.close()
+    assert "<td>eth0</td><td>192.168.1.31/24</td><td>192.168.1.0/24</td><td>192.168.1.1</td>" in informe
+
+
+def test_detectar_rechaza_tunel_y_orden_vencida(entorno):
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    assert "túnel de capa 3" in _detectar(c, caso_id, "tun0").text
+    assert entorno.comandos == []
+    vencido = crear_caso(entorno, desde=HOY - timedelta(days=10), hasta=HOY - timedelta(days=1), exp="EXP-V")
+    r = _detectar(c, vencido)
+    assert "Acción bloqueada" in r.text and "expirado" in r.text
+    assert entorno.comandos == []
+    assert len(eventos(entorno, vencido, TipoEvento.ACCION_RECHAZADA_GATING)) == 1
+
+
+def _triage_hecho(entorno, caso_id):
+    c = ingresar(entorno, "op1")
+    _detectar(c, caso_id)
+    db = entorno.db()
+    disp = {d.identificador: d for d in db.query(Dispositivo).all()}
+    from app.services import triage_service
+    triage_service.registrar_decision(db, caso_id, disp["192.168.1.2"], True, None, "op1")
+    triage_service.registrar_decision(db, caso_id, disp["192.168.1.1"], False, "Router del domicilio", "op1")
+    db.commit()
+    ids = {k: v.id for k, v in disp.items()}
+    db.close()
+    return c, ids
+
+
+def test_objetivo_se_escanea_y_analiza_en_segundo_plano(entorno, monkeypatch):
+    caso_id = crear_caso(entorno)
+    c, ids = _triage_hecho(entorno, caso_id)
+    llamadas = []
+    monkeypatch.setattr(analisis_ia_service, "analizar_evidencia",
+                        lambda db, caso_id, username, herramienta, res, disp_id, confirmar_parcial=None:
+                        llamadas.append((herramienta, disp_id, confirmar_parcial is not None)) or [])
+    entorno.comandos.clear()
+    r = c.post(f"/casos/{caso_id}/objetivos/{ids['192.168.1.2']}/analizar", data={"csrf": csrf(c, f"/casos/{caso_id}/objetivos")})
+    assert "Terminado" in r.text and "iphone-sync" in r.text
+    assert entorno.comandos[0][-3:] == ["-e", "eth0", "192.168.1.2"]
+    assert llamadas == [("nmap", ids["192.168.1.2"], True)]
+    aprobados = [e for e in eventos(entorno, caso_id, TipoEvento.ACCION_AUTORIZADA) if "Gating APROBADO" in e.descripcion]
+    assert len(aprobados) == 1
+
+    entorno.comandos.clear()
+    r = c.post(f"/casos/{caso_id}/objetivos/{ids['192.168.1.1']}/analizar", data={"csrf": csrf(c, f"/casos/{caso_id}/objetivos")})
+    assert "Acción bloqueada" in r.text and "DESCARTADO" in r.text and entorno.comandos == []
+
+
+def test_un_solo_trabajo_por_caso():
+    import threading
+    liberar = threading.Event()
+    gestor = GestorTrabajos(lambda: type("S", (), {"commit": lambda s: None, "rollback": lambda s: None,
+                                                   "close": lambda s: None})())
+    gestor.lanzar(1, 1, "lento", lambda db, t: liberar.wait(5), "/")
+    with pytest.raises(ValueError, match="Ya hay un trabajo en curso"):
+        gestor.lanzar(1, 1, "otro", lambda db, t: None, "/")
+    gestor.lanzar(2, 1, "otro caso", lambda db, t: None, "/")
+    liberar.set()
+
+
+def test_trabajo_ajeno_no_se_ve(entorno):
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    r = _detectar(c, caso_id)
+    trabajo = re.search(r"/trabajos/([0-9a-f]{32})", str(r.url)).group(1)
+    assert ingresar(entorno, "op2").get(f"/trabajos/{trabajo}").status_code == 404
+
+
+# ── Cierre, informe y verificación ──────────────────────────────────
+def test_cierre_informe_y_verificacion(entorno):
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    t = csrf(c, f"/casos/{caso_id}/cerrar")
+    assert c.post(f"/casos/{caso_id}/cerrar", data={"csrf": t, "motivo": "no"}).status_code == 400
+    r = c.post(f"/casos/{caso_id}/cerrar", data={"csrf": t, "motivo": "Fin del procedimiento"})
+    assert "cerrado y sellado" in r.text and "Informe generado" in r.text
+    archivo = reporte_service.informes_del_caso(caso_id)[0]
+
+    secre = ingresar(entorno, "secre")
+    r = secre.get(f"/casos/{caso_id}/informes/{archivo}")
+    assert r.status_code == 200 and r.headers["content-security-policy"].startswith("default-src 'none'")
+    assert secre.get(f"/casos/{caso_id}/informes/..%2F..%2Fetc%2Fpasswd").status_code == 404
+    assert secre.get(f"/casos/{caso_id}/informes/informe_caso_99_20260101_000000.html").status_code == 404
+
+    assert "No se registró la red de trabajo" in r.text      # el informe dice desde qué red se detectó
+
+    r = secre.get(f"/casos/{caso_id}/verificacion")
+    assert "Íntegra" in r.text and "Coincide con el guardado" in r.text
+    assert c.get(f"/casos/{caso_id}/triage").status_code == 403        # cerrado: ya no se opera
+
+    db = entorno.db()   # SQLite no tiene el trigger: se simula una alteración
+    ev = db.query(EventoAuditoria).filter_by(caso_id=caso_id, secuencia=2).one()
+    ev.descripcion = "alterado"
+    db.commit()
+    db.close()
+    r = secre.get(f"/casos/{caso_id}/verificacion")
+    assert "ALTERADA" in r.text and "#2" in r.text
+
+
+def test_informe_parcial_lo_pide_el_operador_y_queda_en_la_cadena(entorno):
+    caso_id = crear_caso(entorno)
+    secre = ingresar(entorno, "secre")
+    assert secre.post(f"/casos/{caso_id}/informe", data={"csrf": csrf(secre, "/casos"), "formato": "html"}).status_code == 403
+    c = ingresar(entorno, "op1")
+    r = c.post(f"/casos/{caso_id}/informe", data={"csrf": csrf(c, "/casos"), "formato": "html"})
+    assert "Informe generado" in r.text
+    exportado, = eventos(entorno, caso_id, TipoEvento.INFORME_EXPORTADO)
+    assert exportado.actor_username == "op1"
+
+
+# ── Consola ─────────────────────────────────────────────────────────
+def test_consola_solo_desde_la_notebook(entorno):
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    r = c.post(f"/casos/{caso_id}/consola", data={"csrf": csrf(c, f"/casos/{caso_id}")})
+    assert "Se abrió la consola" in r.text and entorno.terminales == [(caso_id, "op1")]
+    remoto = ingresar(entorno, "op1", ip="192.168.10.7")
+    r = remoto.post(f"/casos/{caso_id}/consola", data={"csrf": csrf(remoto, f"/casos/{caso_id}")})
+    assert "usala desde la notebook" in r.text and len(entorno.terminales) == 1
+
+
+def test_comando_de_cada_terminal(monkeypatch):
+    monkeypatch.setattr(terminal.shutil, "which", lambda n, path=None: f"/usr/bin/{n}")
+    q = terminal.comando("qterminal", 5, "op1")
+    assert q[:2] == ["/usr/bin/qterminal", "-e"] and q[2].endswith("sharur_consola.py --caso 5 --usuario op1")
+    x = terminal.comando("xfce4-terminal", 5, "op1")
+    assert x[1] == "-x" and x[-4:] == ["--caso", "5", "--usuario", "op1"]
+    g = terminal.comando("gnome-terminal", 5, "op1")
+    assert g[1] == "--"
+    with pytest.raises(ValueError):
+        terminal.comando("xterm", 5, "op1; rm -rf /")
+
+
+def test_sin_pantalla_no_se_abre_la_terminal(monkeypatch):
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    with pytest.raises(RuntimeError, match="escritorio"):
+        terminal.abrir(1, "op1", lanzar=lambda *a, **k: None)
+
+
+def test_consola_cli_verifica_contrasena_rol_y_asignacion(entorno):
+    from app.cli import consola
+    caso_id = crear_caso(entorno)
+    db = entorno.db()
+    assert consola.autenticar_operador(db, caso_id, "op1", lambda p: "mal")[0] is None
+    assert consola.autenticar_operador(db, caso_id, "op2", lambda p: CLAVE) == (None, "No sos el operador asignado a este caso.")
+    assert consola.autenticar_operador(db, caso_id, "secre", lambda p: CLAVE)[0] is None
+    usuario, caso = consola.autenticar_operador(db, caso_id, "op1", lambda p: CLAVE)
+    assert usuario.username == "op1" and caso.id == caso_id
+    caso.estado = EstadoCaso.CERRADO_MANUAL
+    db.commit()
+    assert consola.autenticar_operador(db, caso_id, "op1", lambda p: CLAVE) == (None, "El caso está cerrado: ya no se puede operar.")
+    db.close()
+
+
+# ── Red de trabajo ──────────────────────────────────────────────────
+def test_interfaces_desde_ip_json():
+    enlaces = [
+        {"ifname": "lo", "link_type": "loopback", "flags": ["LOOPBACK", "UP"], "addr_info": [{"family": "inet", "local": "127.0.0.1", "prefixlen": 8, "scope": "host"}]},
+        {"ifname": "eth0", "link_type": "ether", "address": "02:00:00:00:00:01", "operstate": "UP", "flags": ["BROADCAST", "UP", "LOWER_UP"],
+         "addr_info": [{"family": "inet", "local": "10.20.0.15", "prefixlen": 16, "scope": "global"}]},
+        {"ifname": "tap0", "link_type": "ether", "address": "02:00:00:00:00:02", "operstate": "UNKNOWN", "flags": ["BROADCAST", "UP", "LOWER_UP"],
+         "addr_info": [{"family": "inet", "local": "192.168.1.50", "prefixlen": 24, "scope": "global"}]},
+        {"ifname": "tun0", "link_type": "none", "operstate": "UNKNOWN", "flags": ["POINTOPOINT", "UP", "LOWER_UP"],
+         "addr_info": [{"family": "inet", "local": "10.8.0.2", "prefixlen": 24, "scope": "global"}]},
+        {"ifname": "wlan0", "link_type": "ether", "address": "02:00:00:00:00:03", "operstate": "DOWN", "flags": ["BROADCAST"], "addr_info": []},
+    ]
+    rutas = [{"dst": "default", "gateway": "10.20.0.1", "dev": "eth0"}, {"dst": "192.168.1.0/24", "dev": "tap0"}]
+    i = {x.nombre: x for x in red_service.parsear(enlaces, rutas)}
+    assert set(i) == {"eth0", "tap0", "tun0"}
+    assert i["eth0"].ruta_por_defecto and i["eth0"].gateway == "10.20.0.1"
+    assert i["eth0"].red == "10.20.0.0/16" and i["eth0"].a_escanear == "10.20.0.0/24"   # red grande: se acota
+    assert i["tap0"].a_escanear == "192.168.1.0/24" and i["tap0"].gateway is None and i["tap0"].capa2
+    assert not i["tun0"].capa2

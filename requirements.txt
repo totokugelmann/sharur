@@ -1,9 +1,19 @@
-# --- Núcleo del CLI (versiones fijadas y probadas el 15/11/2026) ---
+# --- Núcleo (versiones fijadas y probadas; web agregada el 02/12/2026) ---
 SQLAlchemy==2.1.8
 pydantic==2.14.3
 pydantic-settings==2.16.3
 python-dotenv==1.2.4
 psycopg2-binary==2.9.13
+alembic==1.19.1
+bcrypt==5.0.0
+
+# --- Interfaz web ---
+fastapi==0.163.1
+starlette==1.10.0
+uvicorn==0.54.0
+jinja2==3.1.6
+python-multipart==0.0.33
+itsdangerous==2.2.0
 
 # --- Interfaz de consola (presentación) ---
 rich==15.0.0
@@ -13,5 +23,4 @@ requests==2.34.2
 
 # --- Desarrollo / Tests ---
 pytest==9.2.0
-alembic==1.19.1
-bcrypt>=4.1.0
+httpx2==2.16.2

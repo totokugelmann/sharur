@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block titulo %}Triage {{ caso.numero_causa }}{% endblock %}
+{% block contenido %}
+<div class="encabezado">
+  <h1>Red de trabajo y triage · caso #{{ caso.id }}</h1>
+  <a class="boton" href="/casos/{{ caso.id }}">Volver al caso</a>
+</div>
+
+{% if trabajo %}
+<div class="aviso aviso-info">En curso: <strong>{{ trabajo.titulo }}</strong> — {{ trabajo.etapa }}. <a href="/trabajos/{{ trabajo.id }}">Ver el avance</a></div>
+{% endif %}
+
+{% if errores %}
+<div class="aviso aviso-error" role="alert"><strong>Falta completar:</strong>
+  <ul>{% for e in errores %}<li>{{ e }}</li>{% endfor %}</ul></div>
+{% endif %}
+
+{% if filas %}
+<section class="tarjeta">
+  <h2>Decisión sobre cada equipo ({{ filas|length }} pendientes)</h2>
+  <p class="nota">La clasificación es orientativa (reglas fijas): la decisión es del operador y queda registrada con su motivo.</p>
+  <form method="post" action="/casos/{{ caso.id }}/triage/decidir">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <table>
+      <thead><tr><th>IP</th><th>MAC · fabricante</th><th>Clasificación</th><th>Decisión</th></tr></thead>
+      <tbody>
+      {% for f in filas %}
+      {% set id = f.d.id %}
+        <tr>
+          <td><strong>{{ f.d.identificador }}</strong></td>
+          <td>{{ f.d.mac or '—' }}<br><span class="nota">{{ f.fabricante }}</span></td>
+          <td>{{ f.tipo }} <span class="nota">({{ f.confianza }})</span>
+            {% if f.senales %}<ul class="lista nota">{% for s in f.senales %}<li>{{ s }}</li>{% endfor %}</ul>{% endif %}</td>
+          <td>
+            <div class="decision">
+              <label><input type="radio" name="d{{ id }}" value="objetivo" {% if valores['d' ~ id] == 'objetivo' %}checked{% endif %}> Objetivo</label>
+              <label><input type="radio" name="d{{ id }}" value="descartar" {% if valores['d' ~ id] == 'descartar' %}checked{% endif %}> Descartar</label>
+            </div>
+            <div class="decision">
+              <select name="m{{ id }}" aria-label="Motivo del descarte de {{ f.d.identificador }}">
+                <option value="">Motivo del descarte…</option>
+                {% for m in motivos %}<option value="{{ loop.index0 }}" {% if valores['m' ~ id] == loop.index0|string %}selected{% endif %}>{{ m }}</option>{% endfor %}
+                <option value="otro" {% if valores['m' ~ id] == 'otro' %}selected{% endif %}>Otro (escribirlo)</option>
+              </select>
+              <input type="text" name="o{{ id }}" value="{{ valores['o' ~ id] or '' }}" placeholder="Otro motivo" aria-label="Otro motivo para {{ f.d.identificador }}">
+            </div>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <div class="acciones"><button type="submit" name="accion" value="revisar" class="principal">Revisar las decisiones</button></div>
+  </form>
+</section>
+{% endif %}
+
+<section class="tarjeta">
+  <h2>{{ 'Volver a detectar' if filas or redes else 'Detectar la red del imputado' }}</h2>
+  <p>Elegí la interfaz por la que la notebook está conectada a la red del imputado (el cable o Wi-Fi del lugar, o la VPN
+     de capa 2 hacia el domicilio). <strong>No elijas la red institucional.</strong> La elección queda en la cadena.</p>
+
+  {% for h, (existe, permisos) in permisos.items() %}
+    {% if not existe %}<div class="aviso aviso-error">{{ h }} no está instalado.</div>
+    {% elif not permisos %}<div class="aviso aviso-error">{{ h }} no tiene permisos de red: ejecutá <code>sudo scripts/web/permisos_herramientas.sh</code> una vez.</div>{% endif %}
+  {% endfor %}
+
+  {% if interfaces %}
+  <form method="post" action="/casos/{{ caso.id }}/triage/detectar">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% for i in interfaces %}
+    <label class="interfaz">
+      <input type="radio" name="interfaz" value="{{ i.nombre }}" required {% if not i.activa or not i.capa2 %}disabled{% endif %}>
+      <strong>{{ i.nombre }}</strong> · {{ i.ip }}/{{ i.prefijo }} · red {{ i.red }}
+      {% if i.a_escanear != i.red %}(se escanea {{ i.a_escanear }}){% endif %}
+      <br><span class="nota">
+        {% if i.gateway %}puerta de enlace {{ i.gateway }}{% else %}sin puerta de enlace{% endif %}
+        {% if i.ruta_por_defecto %} · <strong>sale a internet por acá</strong>{% endif %}
+        {% if not i.capa2 %} · túnel de capa 3: arp-scan no ve equipos por acá{% endif %}
+        {% if not i.activa %} · desconectada{% endif %}
+      </span>
+    </label>
+    {% endfor %}
+    <div class="acciones"><button type="submit" class="principal" {% if trabajo %}disabled{% endif %}>Detectar los equipos</button></div>
+  </form>
+  {% else %}
+  <p>No se encontraron interfaces con una dirección IPv4. Conectá la notebook a la red del imputado.</p>
+  {% endif %}
+</section>
+
+{% if redes %}
+<section class="tarjeta">
+  <h2>Redes de trabajo registradas</h2>
+  <table>
+    <thead><tr><th>Momento</th><th>Interfaz</th><th>IP de la notebook</th><th>Red escaneada</th><th>Puerta de enlace</th></tr></thead>
+    <tbody>{% for r in redes %}
+      <tr><td>{{ r.momento|fecha_hora }}</td><td>{{ r.nombre }}</td><td>{{ r.ip }}/{{ r.prefijo }}</td><td>{{ r.a_escanear }}</td><td>{{ r.gateway or '—' }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+</section>
+{% endif %}
+{% endblock %}

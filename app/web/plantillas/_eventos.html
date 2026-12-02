@@ -1,0 +1,15 @@
+<table class="eventos">
+  <thead><tr><th>#</th><th>Momento</th><th>Tipo</th><th>Actor</th><th>Descripción</th><th>Hash</th></tr></thead>
+  <tbody>
+  {% for e in eventos %}
+    <tr>
+      <td>{{ e.secuencia }}</td>
+      <td>{{ e.timestamp_iso|fecha_hora }}</td>
+      <td>{{ e.tipo_evento.value }}</td>
+      <td>{{ e.actor_username or '—' }}</td>
+      <td>{{ e.descripcion }}</td>
+      <td><code class="hash corto" title="{{ e.hash_evento }}">{{ e.hash_evento[:12] }}…</code></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>

@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block titulo %}Caso {{ caso.numero_causa }}{% endblock %}
+{% block contenido %}
+<div class="encabezado">
+  <h1>Caso #{{ caso.id }} · {{ caso.numero_causa }}</h1>
+  {% if abierto %}<span class="estado bien grande">abierto</span>{% else %}<span class="estado grande">cerrado</span>{% endif %}
+</div>
+
+{% if trabajo %}
+<div class="aviso aviso-info" role="status">
+  En curso: <strong>{{ trabajo.titulo }}</strong> — {{ trabajo.etapa }}. <a href="/trabajos/{{ trabajo.id }}">Ver el avance</a>
+</div>
+{% endif %}
+
+{% if puede_operar %}
+<section class="tarjeta operacion">
+  <h2>Operar</h2>
+  <div class="botonera">
+    <a class="boton principal" href="/casos/{{ caso.id }}/triage">1 · Red de trabajo y triage</a>
+    <a class="boton principal" href="/casos/{{ caso.id }}/objetivos">2 · Objetivos: escaneo y análisis</a>
+    <form method="post" action="/casos/{{ caso.id }}/consola" class="en-linea">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" {% if not es_local %}disabled title="La consola se abre en la notebook: usala desde ahí"{% endif %}>3 · Consola libre</button>
+    </form>
+    <a class="boton peligro" href="/casos/{{ caso.id }}/cerrar">Cerrar el caso</a>
+  </div>
+  {% if not es_local %}<p class="nota">La consola libre abre una terminal en la notebook: sólo se puede usar desde la notebook.</p>{% endif %}
+</section>
+{% endif %}
+
+<div class="columnas">
+<section class="tarjeta">
+  <h2>Datos del caso</h2>
+  <dl class="datos">
+    <dt>Oficio</dt><dd>{{ caso.numero_oficio }}</dd>
+    {% if caso.caratula %}<dt>Carátula</dt><dd>{{ caso.caratula }}</dd>{% endif %}
+    {% if caso.juzgado_interviniente %}<dt>Juzgado</dt><dd>{{ caso.juzgado_interviniente }}</dd>{% endif %}
+    {% if caso.fiscalia_interviniente %}<dt>Fiscalía</dt><dd>{{ caso.fiscalia_interviniente }}</dd>{% endif %}
+    <dt>Cargado por</dt><dd>{{ caso.creado_por }} · {{ caso.creado_en|fecha_hora }}</dd>
+    <dt>Operador</dt><dd>{{ operador.username if operador else '—' }}</dd>
+    {% if not abierto %}
+    <dt>Cerrado</dt><dd>{{ caso.cerrado_en|fecha_hora }} por {{ caso.cerrado_por }}</dd>
+    <dt>Motivo</dt><dd>{{ caso.motivo_cierre }}</dd>
+    <dt>Hash final</dt><dd><code class="hash">{{ caso.hash_reporte_final }}</code></dd>
+    {% endif %}
+  </dl>
+</section>
+
+<section class="tarjeta">
+  <h2>Orden judicial</h2>
+  {% if orden %}
+  <dl class="datos">
+    <dt>Número</dt><dd>{{ orden.numero_orden }}</dd>
+    <dt>Juez</dt><dd>{{ orden.juez_firmante }}</dd>
+    <dt>Vigencia</dt><dd>{{ orden.vigente_desde|fecha }} al {{ orden.vigente_hasta|fecha }}
+      {% if abierto %}<span class="estado {{ vigencia[1] }}">{{ vigencia[0] }}</span>{% endif %}</dd>
+    <dt>Imputado</dt><dd>{{ orden.imputado_identificacion }}</dd>
+    <dt>Alcance</dt><dd>{{ orden.alcance }}</dd>
+    <dt>Fundamento</dt><dd>{{ orden.fundamento }}</dd>
+  </dl>
+  {% else %}<p>Sin orden cargada.</p>{% endif %}
+</section>
+</div>
+
+<section class="tarjeta">
+  <div class="encabezado">
+    <h2>Verificación e informe</h2>
+    <a class="boton" href="/casos/{{ caso.id }}/verificacion">Verificar la cadena{{ ' y el hash final' if not abierto }}</a>
+  </div>
+  {% if (abierto and puede_operar) or not abierto %}
+  <form method="post" action="/casos/{{ caso.id }}/informe" class="en-linea">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" name="formato" value="html">{{ 'Generar informe parcial' if abierto else 'Volver a generar el informe' }}</button>
+    <button type="submit" name="formato" value="pdf">… en PDF</button>
+  </form>
+  {% endif %}
+  {% if informes %}
+  <ul class="lista">
+    {% for archivo in informes %}<li><a href="/casos/{{ caso.id }}/informes/{{ archivo }}">{{ archivo }}</a></li>{% endfor %}
+  </ul>
+  {% else %}<p class="nota">Todavía no se generó ningún informe.</p>{% endif %}
+</section>
+
+<section class="tarjeta">
+  <h2>Equipos detectados (triage)</h2>
+  {% if dispositivos %}
+  <table>
+    <thead><tr><th>IP</th><th>MAC · fabricante</th><th>Clasificación</th><th>Decisión</th></tr></thead>
+    <tbody>
+    {% for x in dispositivos %}
+      <tr>
+        <td>{{ x.d.identificador }}</td>
+        <td>{{ x.d.mac or '—' }}<br><span class="nota">{{ x.fabricante }}</span></td>
+        <td>{{ x.tipo }} <span class="nota">({{ x.confianza }})</span></td>
+        <td>
+          {% if x.d.estado.value == 'objetivo' %}<span class="estado bien">objetivo</span>
+          {% elif x.d.estado.value == 'descartado' %}<span class="estado">descartado</span> <span class="nota">{{ x.d.motivo_descarte }}</span>
+          {% else %}<span class="estado aviso">pendiente</span>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="nota">Todavía no se detectó la red.</p>{% endif %}
+</section>
+
+<section class="tarjeta">
+  <h2>Hallazgos</h2>
+  {% if hallazgos %}
+  <table>
+    <thead><tr><th>Título</th><th>Severidad</th><th>Confianza</th><th>CVE</th><th>Cita de evidencia</th></tr></thead>
+    <tbody>
+    {% for h in hallazgos %}
+      <tr>
+        <td>{{ h.titulo }}</td>
+        <td><span class="sev sev-{{ h.severidad.value }}">{{ h.severidad.value }}</span></td>
+        <td>{{ h.confianza.value }}</td>
+        <td>{% if h.cve_id %}{{ h.cve_id }}{% if h.nvd_verificado %} <span class="nota">NVD {{ h.nvd_score }}</span>{% endif %}{% else %}—{% endif %}</td>
+        <td><code>{{ h.cita_evidencia[:160] }}</code></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="nota">Sin hallazgos registrados.</p>{% endif %}
+</section>
+
+<section class="tarjeta">
+  <div class="encabezado">
+    <h2>Auditoría <span class="nota">({{ total_eventos }} eventos)</span></h2>
+    {% if total_eventos > eventos|length %}<a class="boton" href="/casos/{{ caso.id }}/auditoria">Ver todos</a>{% endif %}
+  </div>
+  {% include "_eventos.html" %}
+</section>
+{% endblock %}

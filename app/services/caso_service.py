@@ -59,6 +59,11 @@ def _generar_reporte_final_hash(db: Session, caso: Caso) -> str:
     return sha256_of_text(json.dumps(resumen, sort_keys=True))
 
 
+def recalcular_hash_final(db: Session, caso: Caso) -> str:
+    """Vuelve a calcular el hash final con lo que hay hoy en la base (para verificarlo, RF-09)."""
+    return _generar_reporte_final_hash(db, caso)
+
+
 def cerrar_caso(db: Session, caso: Caso, motivo_cierre: str, cerrado_por: str) -> Caso:
     # PUNTO 2: Validar que no esté cerrado
     if caso.estado in [EstadoCaso.CERRADO_MANUAL, EstadoCaso.CERRADO_AUTOMATICO]:

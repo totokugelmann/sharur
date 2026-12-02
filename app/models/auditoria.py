@@ -42,6 +42,7 @@ class TipoEvento(str, enum.Enum):
     CASO_CERRADO_AUTOMATICO = "caso_cerrado_automatico"
     INFORME_EXPORTADO = "informe_exportado"
     TRIAGE_DECISION = "triage_decision"
+    RED_DE_TRABAJO = "red_de_trabajo"
 
 
 class EventoAuditoria(Base):

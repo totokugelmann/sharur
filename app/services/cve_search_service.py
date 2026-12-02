@@ -138,6 +138,12 @@ def _consultar_nvd(params: dict, max_reintentos: int = 3):
             logger.warning("NVD intento %s: %s", intento, ultimo_error)
             _dormir(2.0 * (intento + 1))
             continue
+        except OSError as exc:
+            # Error local, no de la red (p. ej. el archivo de CA configurado no existe o no se
+            # puede leer): reintentar no sirve. Se informa como NVD no disponible.
+            ultimo_error = f"error local al conectar con la NVD: {exc}"
+            logger.warning(ultimo_error)
+            return None, ultimo_error
 
         if resp.status_code == 200:
             try:

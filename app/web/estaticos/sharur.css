@@ -76,6 +76,7 @@ h2 { font-size: 1.1rem; margin: 0 0 0.8rem; }
 .tarjeta {
   background: var(--tarjeta); border: 1px solid var(--borde); border-radius: 10px;
   padding: 1.2rem 1.4rem; margin-bottom: 1.2rem;
+  overflow-x: auto;   /* una tabla ancha se desplaza dentro de la tarjeta, no la página */
 }
 .tarjeta.angosta { max-width: 520px; margin-left: auto; margin-right: auto; }
 .columnas { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 0 1.2rem; }
@@ -157,6 +158,8 @@ pre.salida {
 
 @media (max-width: 640px) {
   main { padding: 1rem; }
+  .tarjeta { padding: 1rem; }
+  td { overflow-wrap: anywhere; }
   .barra { padding: 0.7rem 1rem; }
   th:nth-child(n+5), td:nth-child(n+5) { display: none; }
   table.eventos th:nth-child(n+4), table.eventos td:nth-child(n+4) { display: none; }

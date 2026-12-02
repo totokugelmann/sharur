@@ -42,8 +42,8 @@ TUN0 = red_service.Interfaz(nombre="tun0", ip="10.8.0.2", prefijo=24, red="10.8.
 
 
 class Entorno:
-    def __init__(self, app, sesiones):
-        self.app, self.sesiones = app, sesiones
+    def __init__(self, aplicacion, sesiones):
+        self.app, self.sesiones = aplicacion, sesiones
         self.comandos = []
         self.terminales = []
 
@@ -71,9 +71,9 @@ def entorno(tmp_path, monkeypatch):
     config = get_settings().model_copy(update={
         "WEB_SECRET_KEY": "x" * 40, "WEB_REDES_PERMITIDAS": "127.0.0.1/32,::1/128,192.168.10.0/24",
         "EVIDENCE_STORAGE_DIR": str(tmp_path / "evidencia")})
-    app = crear_app(sesiones=sesiones, config=config, trabajos=GestorTrabajos(sesiones, sincrono=True))
-    e = Entorno(app, sesiones)
-    app.state.abrir_terminal = lambda caso_id, usuario, preferida="": e.terminales.append((caso_id, usuario))
+    aplicacion = crear_app(sesiones=sesiones, config=config, trabajos=GestorTrabajos(sesiones, sincrono=True))
+    e = Entorno(aplicacion, sesiones)
+    aplicacion.state.abrir_terminal = lambda caso_id, usuario, preferida="": e.terminales.append((caso_id, usuario))
 
     # Herramientas simuladas: nunca se escanea una red real en las pruebas.
     def correr(command, tool_name, timeout=120):
@@ -261,6 +261,16 @@ def test_alta_rechaza_fechas_invertidas_operador_invalido_y_repetidos(entorno):
     db.close()
 
 
+def test_sin_operadores_activos_no_se_puede_cargar(entorno):
+    db = entorno.db()
+    for u in db.query(Usuario).filter_by(rol=RolUsuario.OPERADOR).all():
+        u.activo = False
+    db.commit()
+    db.close()
+    r = ingresar(entorno, "secre").get("/casos/nuevo")
+    assert "No hay operadores activos" in r.text and 'name="numero_causa"' not in r.text
+
+
 # ── Detalle y acceso ────────────────────────────────────────────────
 def test_operador_solo_ve_sus_casos(entorno):
     caso_id = crear_caso(entorno)
@@ -358,6 +368,38 @@ def test_objetivo_se_escanea_y_analiza_en_segundo_plano(entorno, monkeypatch):
     entorno.comandos.clear()
     r = c.post(f"/casos/{caso_id}/objetivos/{ids['192.168.1.1']}/analizar", data={"csrf": csrf(c, f"/casos/{caso_id}/objetivos")})
     assert "Acción bloqueada" in r.text and "DESCARTADO" in r.text and entorno.comandos == []
+
+
+def test_si_falla_el_analisis_el_escaneo_se_muestra_igual(entorno, monkeypatch):
+    caso_id = crear_caso(entorno)
+    c, ids = _triage_hecho(entorno, caso_id)
+
+    def falla(*a, **k):
+        raise RuntimeError("modelo caído")
+    monkeypatch.setattr(analisis_ia_service, "analizar_evidencia", falla)
+    r = c.post(f"/casos/{caso_id}/objetivos/{ids['192.168.1.2']}/analizar", data={"csrf": csrf(c, f"/casos/{caso_id}/objetivos")})
+    assert "Terminado" in r.text and "el análisis falló: modelo caído" in r.text and "iphone-sync" in r.text
+    escaneos = [e for e in eventos(entorno, caso_id, TipoEvento.ACCION_AUTORIZADA) if "Herramienta 'nmap'" in e.descripcion
+                and e.dispositivo_id == ids["192.168.1.2"]]
+    assert len(escaneos) == 1
+
+
+def test_hallazgos_se_muestran_en_el_caso_y_en_objetivos(entorno):
+    from app.models.hallazgo import ConfianzaHallazgo, Hallazgo, SeveridadHallazgo
+    caso_id = crear_caso(entorno)
+    c, ids = _triage_hecho(entorno, caso_id)
+    db = entorno.db()
+    db.add(Hallazgo(caso_id=caso_id, dispositivo_id=ids["192.168.1.2"], herramienta_origen="nmap",
+                    comando_ejecutado="nmap -sV 192.168.1.2", cve_id="CVE-2024-6387",
+                    titulo="CVE-2024-6387 en OpenSSH 8.9 (puerto 22/tcp)", descripcion="[NVD] regreSSHion",
+                    cita_evidencia="22/tcp open ssh OpenSSH 8.9", evidencia_cruda_hash="h" * 64,
+                    severidad=SeveridadHallazgo.ALTA, confianza=ConfianzaHallazgo.CONFIRMADA,
+                    nvd_verificado=True, nvd_score=8.1))
+    db.commit()
+    db.close()
+    for url in (f"/casos/{caso_id}", f"/casos/{caso_id}/objetivos"):
+        r = c.get(url)
+        assert r.status_code == 200 and "CVE-2024-6387" in r.text and "NVD 8.1" in r.text and "sev-alta" in r.text
 
 
 def test_un_solo_trabajo_por_caso():

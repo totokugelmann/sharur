@@ -18,6 +18,7 @@ from functools import partial
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
+from app.core.logging import logger
 from app.models.auditoria import EventoAuditoria, TipoEvento
 from app.models.dispositivo import Dispositivo, EstadoDispositivo
 from app.models.usuario import RolUsuario, Usuario
@@ -222,8 +223,15 @@ def _analizar(caso_id: int, disp_id: int, ip: str, username: str, interfaz, db, 
     if res.status not in ("ok", "error"):
         return
     trabajo.etapa = "Verificando versiones en la NVD y analizando con el modelo local (puede tardar varios minutos)"
-    hallazgos = analisis_ia_service.analizar_evidencia(db, caso_id, username, "nmap", res, disp_id,
-                                                      confirmar_parcial=db.commit)
+    try:
+        hallazgos = analisis_ia_service.analizar_evidencia(db, caso_id, username, "nmap", res, disp_id,
+                                                          confirmar_parcial=db.commit)
+    except Exception as exc:   # el escaneo ya quedó firme: se muestra igual, con el aviso
+        db.rollback()
+        logger.exception("Falló el análisis de %s en el caso %s", ip, caso_id)
+        trabajo.resultado["aviso"] = (f"El escaneo quedó registrado, pero el análisis falló: {exc}. "
+                                      "Lo ya confirmado por la NVD quedó guardado; podés volver a intentarlo.")
+        return
     trabajo.resultado["hallazgos"] = len(hallazgos)
 
 

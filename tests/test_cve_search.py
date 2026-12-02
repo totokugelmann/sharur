@@ -115,3 +115,16 @@ def test_busqueda_adjunta_el_cpe_coincidente(monkeypatch):
     monkeypatch.setattr(nvd.requests, "get", lambda *a, **k: _Resp(200, data))
     r = nvd.buscar_cves_por_producto("vsftpd", "2.3.4")
     assert r.cves[0].cpe_coincidente and "vsftpd" in r.cves[0].cpe_coincidente
+
+
+def test_error_local_de_tls_cuenta_como_nvd_no_disponible_sin_reintentar(monkeypatch):
+    """Un archivo de CA inexistente levanta OSError (no RequestException): antes cortaba todo el análisis."""
+    llamadas = []
+
+    def get(*a, **k):
+        llamadas.append(1)
+        raise OSError("Could not find a suitable TLS CA certificate bundle, invalid path: /no/existe.crt")
+    monkeypatch.setattr(nvd.requests, "get", get)
+    res = nvd.buscar_cves_por_producto("OpenSSH", "8.9p1")
+    assert res.estado == nvd.ESTADO_NO_DISPONIBLE and "error local" in res.error
+    assert len(llamadas) == 1

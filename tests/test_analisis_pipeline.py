@@ -124,9 +124,97 @@ def test_llm_caido_conserva_los_hallazgos_de_nvd(monkeypatch, entorno):
     assert len(svc.analizar_evidencia(None, 1, "op", "nmap", tool)) == 1
 
 
-def test_inventario_de_dispositivos():
-    arp = SimpleNamespace(output="10.0.0.1\t00:11:22:33:44:55\tTP-LINK TECHNOLOGIES\n10.0.0.9\taa:bb:cc:dd:ee:ff\t(Unknown)\n")
-    nm = SimpleNamespace(output="Nmap scan report for 10.0.0.1\n80/tcp open http\n")
-    inv = svc.identificar_dispositivos_red(None, 1, "op", arp, nm)
-    assert inv[0]["ip"] == "10.0.0.1" and inv[0]["tipo"] == "Router / equipo de red"
-    assert inv[1]["tipo"] == "Indeterminado"
+# ── Severidad, citas y CVE (correcciones del 30/11) ──────────────────
+NMAP_PUERTOS_PARECIDOS = (
+    "PORT     STATE SERVICE     VERSION\n"
+    "21/tcp   open  ftp         vsftpd 2.3.4\n"
+    "139/tcp  open  netbios-ssn Samba smbd 3.0.20-Debian\n"
+    "445/tcp  open  netbios-ssn Samba smbd 3.0.20-Debian\n"
+    "2121/tcp open  ftp         ProFTPD 1.3.1\n"
+)
+
+
+def _cves(mapa):
+    return lambda p, v: ResultadoBusquedaCVE(ESTADO_VERIFICADO, mapa.get(p, []))
+
+
+def test_severidad_de_un_cve_confirmado_sale_del_cvss(monkeypatch, entorno):
+    """Un CVE de CVSS 9.8 es CRITICA (antes quedaba INFORMATIVA y el riesgo, BAJO)."""
+    from app.models.hallazgo import SeveridadHallazgo
+    from app.services.riesgo_service import nivel_riesgo_global
+    guardados, tool = entorno
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", _cves(
+        {"vsftpd": [CveEncontrado("CVE-2011-2523", "backdoor", 9.8, "CRITICAL")]}))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([], False))
+    res = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert res[0].severidad == SeveridadHallazgo.CRITICA
+    assert nivel_riesgo_global(res).value == "critico"
+
+
+@pytest.mark.parametrize("score,etiqueta,esperada", [
+    (9.8, "CRITICAL", "critica"), (7.5, "HIGH", "alta"), (5.0, "MEDIUM", "media"),
+    (2.1, "LOW", "baja"), (None, "HIGH", "alta"), (None, None, "media"),
+])
+def test_severidad_desde_nvd(score, etiqueta, esperada):
+    assert svc.severidad_desde_nvd(score, etiqueta).value == esperada
+
+
+def test_la_cita_es_la_linea_exacta_del_puerto(monkeypatch, entorno):
+    """El CVE del puerto 2121 no toma la linea del 21 (antes se buscaba '21/tcp' en el texto)."""
+    guardados, tool = entorno
+    tool.output = NMAP_PUERTOS_PARECIDOS
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", _cves(
+        {"ProFTPD": [CveEncontrado("CVE-2011-4130", "d", 9.0, "CRITICAL")]}))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([], False))
+    res = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert res[0].cita.startswith("2121/tcp")
+
+
+def test_el_mismo_cve_en_dos_puertos_se_registra_una_vez(monkeypatch, entorno):
+    guardados, tool = entorno
+    tool.output = NMAP_PUERTOS_PARECIDOS
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", _cves(
+        {"Samba smbd": [CveEncontrado("CVE-2007-2447", "d", 6.0, "MEDIUM")]}))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([], False))
+    res = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert [h.cve_id for h in res] == ["CVE-2007-2447"]
+
+
+def test_la_sugerencia_del_2121_no_se_omite_por_el_21_confirmado(monkeypatch, entorno):
+    guardados, tool = entorno
+    tool.output = NMAP_PUERTOS_PARECIDOS
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", _cves(
+        {"vsftpd": [CveEncontrado("CVE-2011-2523", "d", 9.8, "CRITICAL")]}))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([
+        {"titulo": "FTP anonimo", "descripcion": "d", "severidad_sugerida": "media",
+         "cita_evidencia": "2121/tcp open  ftp         ProFTPD 1.3.1"},
+    ], False))
+    titulos = [h.titulo for h in svc.analizar_evidencia(None, 1, "op", "nmap", tool)]
+    assert "FTP anonimo" in titulos
+
+
+def test_un_cve_no_verificado_no_queda_en_el_hallazgo(monkeypatch, entorno):
+    guardados, tool = entorno
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", lambda p, v: ResultadoBusquedaCVE(ESTADO_VERIFICADO, []))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([{
+        "titulo": "x", "descripcion": "d", "severidad_sugerida": "alta",
+        "cita_evidencia": "22/tcp open  ssh     OpenSSH 4.7p1 Debian 8ubuntu1 (protocol 2.0)",
+        "cve_id": "CVE-2099-9999"}], False))
+    monkeypatch.setattr(svc, "verificar_cve_en_nvd", lambda c: SimpleNamespace(
+        existe=False, estado="no_existe", cvss_score=None, severidad_nvd=None, descripcion=""))
+    res = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert res[0].cve_id is None and res[0].confianza == ConfianzaHallazgo.PROBABLE
+
+
+def test_nvd_caida_al_verificar_el_cve_del_modelo_se_avisa(monkeypatch, entorno, capsys):
+    guardados, tool = entorno
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", lambda p, v: ResultadoBusquedaCVE(ESTADO_VERIFICADO, []))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([{
+        "titulo": "x", "descripcion": "d", "severidad_sugerida": "alta",
+        "cita_evidencia": "22/tcp open  ssh     OpenSSH 4.7p1 Debian 8ubuntu1 (protocol 2.0)",
+        "cve_id": "CVE-2008-5161"}], False))
+    monkeypatch.setattr(svc, "verificar_cve_en_nvd", lambda c: SimpleNamespace(
+        existe=False, estado=ESTADO_NO_DISPONIBLE, cvss_score=None, severidad_nvd=None, descripcion=""))
+    res = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert res[0].confianza == ConfianzaHallazgo.PROBABLE and "NVD no disponible" in res[0].descripcion
+    assert "no respondió" in capsys.readouterr().out

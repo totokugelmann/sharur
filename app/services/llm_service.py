@@ -22,25 +22,6 @@ REGLA 4: Copia la cita exactamente como aparece. No inventes prefijos como "|_" 
 /no_think
 """
 
-PROMPT_TRIAGE = """
-Sos un perito informático. Tu tarea es adivinar qué tipo de dispositivo es
-basándote en el fabricante (Vendor), la dirección MAC y los puertos abiertos.
-Reglas:
-1. Si ves el puerto 62078, es un dispositivo Apple (iPhone/iPad).
-2. Si ves puertos 8008, 8009 o 1900, es un Chromecast o Android TV.
-3. Si el fabricante dice "Apple", es un dispositivo Apple.
-4. Si el fabricante dice "Samsung", "LG", "Sony", es una Smart TV.
-5. Si la MAC es aleatoria (ej. el segundo caracter es 2, 6, A o E), es un dispositivo móvil moderno (smartphone, tablet) con privacidad activada.
-6. REGLA DE ORO: Si el apartado "Puertos" dice "Ninguno" Y el fabricante es desconocido (Unknown), DEBES responder "Indeterminado" con confianza "baja". NO adivines.
-Responde ÚNICAMENTE en este formato JSON:
-{
-  "tipo": "string (ej. iPhone, Smart TV, Router, PC, Smartphone, Indeterminado)",
-  "confianza": "alta|media|baja",
-  "razon": "string explicando qué regla aplicaste"
-}
-/no_think
-"""
-
 def ask_ollama(evidence_blob: str) -> Optional[Dict[str, Any]]:
     schema = {
         "type": "object",
@@ -79,40 +60,6 @@ def ask_ollama(evidence_blob: str) -> Optional[Dict[str, Any]]:
         raise ConnectionError(f"El modelo local falló o no respondió en {settings.OLLAMA_TIMEOUT}s: {exc}")
 
     return resp.json()
-
-
-def clasificar_dispositivo(mac: str, vendor: str, senales: str) -> Dict[str, Any]:
-    evidence_blob = f"FABRICANTE (Vendor): {vendor}\nMAC: {mac}\nSEÑALES (Puertos):\n{senales}"
-    
-    schema = {
-        "type": "object",
-        "properties": {
-            "tipo": {"type": "string"},
-            "confianza": {"type": "string", "enum": ["alta", "media", "baja"]},
-            "razon": {"type": "string"}
-        },
-        "required": ["tipo", "confianza", "razon"]
-    }
-
-    payload = {
-        "model": settings.OLLAMA_MODEL,
-        "messages": [{"role": "system", "content": PROMPT_TRIAGE}, {"role": "user", "content": evidence_blob}],
-        "stream": False, "think": False, "format": schema,
-        "options": {"num_ctx": 2048, "num_predict": 200, "temperature": 0.1}
-    }
-
-    try:
-        resp = requests.post(settings.OLLAMA_URL, json=payload, timeout=60)
-        resp.raise_for_status()
-        data = resp.json()
-        contenido = data.get("message", {}).get("content", "{}")
-        
-        contenido = re.sub(r"```(?:json)?(.*?)```", r"\1", contenido, flags=re.DOTALL)
-        match = re.search(r"\{.*\}", contenido, re.DOTALL)
-        return json.loads(match.group(0)) if match else {}
-    except Exception as e:
-        logger.warning(f"IA falló al clasificar dispositivo {mac}: {e}")
-        return {"tipo": "Indeterminado", "confianza": "baja", "razon": "El modelo local no respondió o no pudo analizarlo."}
 
 
 def normalize_whitespace(text: str) -> str:

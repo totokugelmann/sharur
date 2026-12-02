@@ -36,26 +36,36 @@ def _e(valor) -> str:
 
 
 def _tabla_triage(dispositivos: list[Dispositivo]) -> str:
+    from app.services.triage_service import leer_senales
+
     if not dispositivos:
         return "<p>No se realizó detección de equipos en este caso.</p>"
-    
+
     filas = []
-    for d in dispositivos:
-        # Parsear las señales para mostrar algo limpio (opcional)
-        senales_cortas = (d.senales or "-").replace("\n", "<br>")
-        
+    for d in sorted(dispositivos, key=lambda x: x.id):
+        datos = leer_senales(d.senales)
+        if datos:
+            clasificacion = f"{_e(datos.get('tipo'))}<br><small>confianza {_e(datos.get('confianza'))} · {_e(datos.get('metodo'))}</small>"
+            fabricante = _e(datos.get("fabricante"))
+            senales = "<br>".join(_e(s) for s in datos.get("senales", [])) or "-"
+        else:
+            clasificacion, fabricante = "-", "-"
+            senales = _e(d.senales or "-").replace("\n", "<br>")
         filas.append(
             "<tr>"
             f"<td>{_e(d.identificador)}</td>"
-            f"<td>{_e(d.mac)}</td>"
-            f"<td><small>{senales_cortas}</small></td>"
+            f"<td>{_e(d.mac)}<br><small>{fabricante}</small></td>"
+            f"<td>{clasificacion}</td>"
+            f"<td><small>{senales}</small></td>"
             f"<td>{_e(d.estado.value.upper())}</td>"
-            f"<td>{_e(d.motivo_descarte)}</td>"
+            f"<td>{_e(d.motivo_descarte or '-')}</td>"
             "</tr>"
         )
     return (
+        "<p><em>Clasificación por reglas fijas (puerta de enlace, MAC aleatoria, puertos clave y fabricante): "
+        "es orientativa. La decisión de cada equipo es del operador y consta en la cadena de auditoría.</em></p>"
         "<table><thead><tr>"
-        "<th>IP / Target</th><th>MAC</th><th>Señales / Puertos</th><th>Decisión</th><th>Motivo de Descarte</th>"
+        "<th>IP</th><th>MAC / fabricante</th><th>Clasificación</th><th>Señales</th><th>Decisión</th><th>Motivo de descarte</th>"
         "</tr></thead><tbody>" + "".join(filas) + "</tbody></table>"
     )
 

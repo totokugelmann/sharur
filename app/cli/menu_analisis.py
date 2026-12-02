@@ -2,14 +2,13 @@
 Sharur SAIC - app/cli/menu_analisis.py
 """
 
-import re
 import socket
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
 from app.models.caso import Caso
 from app.models.usuario import Usuario
-from app.models.dispositivo import Dispositivo, EstadoDispositivo
-from app.services import tools_service, gating_service, consola_service, analisis_ia_service
+from app.models.dispositivo import Dispositivo
+from app.services import tools_service, gating_service, consola_service, analisis_ia_service, triage_service
 
 
 def _prompt(msg: str, default: str = None) -> str:
@@ -42,75 +41,126 @@ def _mostrar_auditoria(db: Session, caso: Caso) -> None:
         print(f"  [{e.secuencia:04d}] {e.tipo_evento.value:<22} {actor:<15} {e.descripcion[:60]}")
 
 
+def _elegir_objetivos(cantidad: int) -> set[int]:
+    """Numeros (1..cantidad) de los equipos que el operador marca como objetivo."""
+    while True:
+        texto = input("\nNúmeros de los equipos OBJETIVO, separados por coma (ENTER = ninguno): ").strip()
+        if not texto:
+            return set()
+        try:
+            elegidos = {int(t) for t in texto.replace(" ", "").split(",") if t}
+        except ValueError:
+            print("  [!] Escribí sólo números separados por coma, por ejemplo: 3,5")
+            continue
+        fuera = [n for n in elegidos if n < 1 or n > cantidad]
+        if fuera:
+            print(f"  [!] Fuera de rango: {fuera}. Los números van de 1 a {cantidad}.")
+            continue
+        return elegidos
+
+
+def _elegir_motivo(disp: Dispositivo, tipo: str, anterior: str | None) -> str:
+    """Motivo de descarte: de la lista, repetir el anterior u otro escrito."""
+    motivos = triage_service.MOTIVOS_DESCARTE
+    print(f"\n  Motivo para descartar {disp.identificador} ({tipo}):")
+    for i, m in enumerate(motivos, 1):
+        print(f"    [{i}] {m}")
+    print(f"    [{len(motivos) + 1}] Otro (escribirlo)")
+    if anterior:
+        print(f"    [R] Repetir: {anterior}")
+    while True:
+        op = input("  Opción: ").strip().upper()
+        if op == "R" and anterior:
+            return anterior
+        if op.isdigit() and 1 <= int(op) <= len(motivos):
+            return motivos[int(op) - 1]
+        if op == str(len(motivos) + 1):
+            texto = input("  Motivo: ").strip()
+            if len(texto) >= 5:
+                return texto
+            print("  [!] El motivo tiene que tener al menos 5 caracteres.")
+            continue
+        print("  [!] Opción inválida.")
+
+
 def _detectar_y_triage(db: Session, caso: Caso, usuario: Usuario) -> None:
-    ip_local = _get_local_ip()
-    target_red = f"{'.'.join(ip_local.split('.')[:3])}.0/24"
-    
-    print(f"\n[*] Detectando equipos en la red: {target_red}")
-    
     orden = caso.ordenes[0] if caso.ordenes else None
     if not orden:
         print("[!] No hay orden cargada.")
         return
 
+    ip_local = _get_local_ip()
+    target_red = f"{'.'.join(ip_local.split('.')[:3])}.0/24"
+    gateway = triage_service.gateway_por_defecto()
+    print(f"\n[*] Detectando equipos en la red: {target_red}")
+    print(f"    IP de esta estación: {ip_local}   ·   Puerta de enlace: {gateway or 'no detectada'}")
+
     res_arp = tools_service.run_arp_scan(db, caso.id, dispositivo_id=None, username=usuario.username, target=target_red)
     if res_arp.status != "ok":
+        db.commit()
         print(f"[!] Falló la detección: {res_arp.stderr}")
         return
 
-    print("[*] Ejecutando escaneo de identificación (puertos clave)...")
-    res_nmap = tools_service.run_nmap(db, caso.id, dispositivo_id=None, username=usuario.username, target=target_red, profile="red_identificacion")
-    
-    print("[*] Consultando a la IA para clasificar dispositivos (esto puede tardar)...")
-    equipos_detectados = analisis_ia_service.identificar_dispositivos_red(
-        db, caso_id=caso.id, username=usuario.username, resultado_arp=res_arp, resultado_nmap=res_nmap
-    )
+    print("[*] Escaneo de identificación (puertos clave)...")
+    res_nmap = tools_service.run_nmap(db, caso.id, dispositivo_id=None, username=usuario.username,
+                                      target=target_red, profile="red_identificacion")
+    puertos = triage_service.puertos_por_host(res_nmap.output if res_nmap.status == "ok" else "")
+    if res_nmap.status != "ok":
+        print(f"[!] El escaneo de puertos falló ({res_nmap.status}); se clasifica sólo con MAC y fabricante.")
 
-    if not equipos_detectados:
+    equipos = triage_service.parsear_arp_scan(res_arp.output)
+    if not equipos:
+        db.commit()
         print("[i] No se detectaron equipos en la red.")
         return
 
-    print(f"\n[+] Se detectaron {len(equipos_detectados)} equipos. Iniciando Triage...")
+    clasificados = [(eq, triage_service.clasificar(eq, puertos.get(eq.ip, []), gateway)) for eq in equipos]
+    pendientes = triage_service.registrar_inventario(db, caso.id, orden.id, usuario.username, clasificados)
+    db.commit()
 
-    for eq in equipos_detectados:
-        disp = db.query(Dispositivo).filter_by(orden_id=orden.id, identificador=eq["ip"]).first()
-        
-        if not disp:
-            disp = Dispositivo(
-                orden_id=orden.id, identificador=eq["ip"], mac=eq["mac"], 
-                senales=eq["senales"], estado=EstadoDispositivo.PENDIENTE
-            )
-            db.add(disp); db.commit(); db.refresh(disp)
-        
-        if disp.estado == EstadoDispositivo.PENDIENTE:
-            print(f"\nEquipo detectado: {disp.identificador} | MAC: {disp.mac} | Vendor: {eq['vendor']}")
-            sug = eq.get("sugerencia", {})
-            if sug:
-                print(f"├─ [IA] {sug.get('tipo', 'Desc')} (Confianza: {sug.get('confianza', 'baja').upper()})")
-                # AGREGADO: Mostrar la razón
-                print(f"│  Razón: {sug.get('razon', 'Sin detalles')}")
-            
-            while True:
-                accion = input("  ¿Marcar como OBJETIVO (O) o DESCARTAR (D)? [O]: ").strip().upper() or "O"
-                if accion in ["O", "D"]: 
-                    break
-                print("  [!] Opción inválida. Ingresá 'O' o 'D'.")
-            
-            if accion == "O":
-                disp.estado = EstadoDispositivo.OBJETIVO
-                print(f"  [+] {disp.identificador} marcado como OBJETIVO.")
-            else:
-                while True:
-                    motivo = _prompt("  Motivo del descarte (obligatorio)")
-                    if motivo:
-                        break
-                    print("  [!] El motivo es obligatorio para descartar.")
-                disp.estado = EstadoDispositivo.DESCARTADO
-                disp.motivo_descarte = motivo
-                print(f"  [-] {disp.identificador} descartado.")
-            db.commit()
+    por_ip = {eq.ip: (eq, c) for eq, c in clasificados}
+    print(f"\n[+] {len(equipos)} equipos detectados ({triage_service.METODO}).")
+    if not pendientes:
+        print("[i] Todos los equipos detectados ya tienen una decisión de triage.")
+        return
+
+    print("\n" + "=" * 100)
+    print(f"  {'#':>2}  {'IP':<15} {'MAC':<17}  {'Clasificación':<40} {'Confianza':<9}")
+    print("=" * 100)
+    for n, disp in enumerate(pendientes, 1):
+        eq, c = por_ip.get(disp.identificador, (None, None))
+        datos = triage_service.leer_senales(disp.senales) or {}
+        tipo = c.tipo if c else datos.get("tipo", "-")
+        confianza = c.confianza if c else datos.get("confianza", "-")
+        senales = c.senales if c else datos.get("senales", [])
+        print(f"  {n:>2}  {disp.identificador:<15} {disp.mac or '-':<17}  {tipo:<40} {confianza.upper():<9}")
+        for s in senales:
+            print(f"      · {s}")
+    print("=" * 100)
+    print("  La clasificación es orientativa: la decisión de cada equipo es del operador y queda registrada.")
+
+    objetivos = _elegir_objetivos(len(pendientes))
+    decisiones = []
+    motivo_anterior = None
+    for n, disp in enumerate(pendientes, 1):
+        if n in objetivos:
+            decisiones.append((disp, True, None))
         else:
-            print(f"  [i] {disp.identificador} ya estaba en estado {disp.estado.value.upper()}.")
+            datos = triage_service.leer_senales(disp.senales) or {}
+            motivo_anterior = _elegir_motivo(disp, datos.get("tipo", "-"), motivo_anterior)
+            decisiones.append((disp, False, motivo_anterior))
+
+    print("\n--- Resumen del triage ---")
+    for disp, es_objetivo, motivo in decisiones:
+        print(f"  {disp.identificador:<15} {'OBJETIVO' if es_objetivo else 'DESCARTADO — ' + motivo}")
+    if input("\n¿Confirmar estas decisiones? (s/n): ").strip().lower() != "s":
+        print("[i] No se registró ninguna decisión. Los equipos siguen pendientes.")
+        return
+
+    for disp, es_objetivo, motivo in decisiones:
+        triage_service.registrar_decision(db, caso.id, disp, es_objetivo, motivo, usuario.username)
+    db.commit()
+    print(f"[+] Triage registrado: {len(objetivos)} objetivo(s), {len(decisiones) - len(objetivos)} descartado(s).")
 
 
 def _menu_objetivos(db: Session, caso: Caso, usuario: Usuario) -> None:

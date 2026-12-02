@@ -1,6 +1,7 @@
-"""Alta de caso: caso, orden y operador se guardan juntos o no se guarda nada."""
+"""Alta de caso: caso, orden y operador se guardan juntos o no se guarda nada.
 
-import builtins
+La pantalla de alta (web) se prueba en tests/test_web.py."""
+
 from datetime import date, timedelta
 
 import pytest
@@ -8,7 +9,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import app.models  # noqa: F401
-from app.cli import sesion
 from app.models.auditoria import EventoAuditoria, TipoEvento
 from app.models.base import Base
 from app.models.caso import Caso
@@ -104,48 +104,3 @@ def test_no_se_puede_reasignar(db):
     caso = orden_service.crear_caso_con_orden(db, _caso(), _orden(), 2, "secre")
     with pytest.raises(ValueError, match="No se permite reasignar"):
         orden_service.asignar_operador(db, caso.id, 2, "secre")
-
-
-# ── Pantalla del secretario ─────────────────────────────────────────
-def _responder(monkeypatch, respuestas):
-    it = iter(respuestas)
-    monkeypatch.setattr(builtins, "input", lambda prompt="": next(it))
-
-
-def test_pantalla_corrige_fechas_e_id_antes_de_guardar(db, monkeypatch, capsys):
-    _responder(monkeypatch, [
-        "EXP-1", "OF-1",                               # expediente y oficio
-        "O-1", "Juez", "Domicilio", "Imputado", "Fund",  # orden
-        "2026-12-31", "2026-12-01",                    # fechas invertidas -> se vuelven a pedir
-        (HOY - timedelta(days=1)).isoformat(), (HOY + timedelta(days=5)).isoformat(),
-        "abc", "999", "1", "2",                        # IDs inválidos -> se vuelve a pedir
-        "s",                                           # confirmar
-    ])
-    caso = sesion.crear_caso(db, db.get(Usuario, 1))
-    salida = capsys.readouterr().out
-    assert caso is not None and "antes de empezar" in salida and "Elegí uno de los IDs" in salida
-    assert db.query(CasoOperador).filter_by(caso_id=caso.id).one().usuario_id == 2
-
-
-def test_pantalla_avisa_expediente_repetido_antes_de_pedir_la_orden(db, monkeypatch, capsys):
-    orden_service.crear_caso_con_orden(db, _caso(), _orden(), 2, "secre")
-    _responder(monkeypatch, ["EXP-1", "EXP-2", "OF-1", "OF-2", "O-2", "J", "D", "I", "F",
-                             HOY.isoformat(), HOY.isoformat(), "2", "s"])
-    caso = sesion.crear_caso(db, db.get(Usuario, 1))
-    salida = capsys.readouterr().out
-    assert caso.numero_causa == "EXP-2" and caso.numero_oficio == "OF-2"
-    assert "Ya existe un caso con el expediente 'EXP-1'" in salida
-
-
-def test_pantalla_sin_confirmar_no_guarda_nada(db, monkeypatch):
-    _responder(monkeypatch, ["EXP-1", "OF-1", "O-1", "J", "D", "I", "F", HOY.isoformat(), HOY.isoformat(), "2", "n"])
-    assert sesion.crear_caso(db, db.get(Usuario, 1)) is None
-    assert _nada_guardado(db)
-
-
-def test_pantalla_sin_operadores_no_empieza_el_alta(db, monkeypatch, capsys):
-    db.get(Usuario, 2).activo = False
-    db.commit()
-    monkeypatch.setattr(builtins, "input", lambda prompt="": pytest.fail("no debería pedir datos"))
-    assert sesion.crear_caso(db, db.get(Usuario, 1)) is None
-    assert "No hay operadores activos" in capsys.readouterr().out

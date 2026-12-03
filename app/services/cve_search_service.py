@@ -41,27 +41,10 @@ settings = get_settings()
 
 _CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
 
-_BLOCKED_TERMS = [
-    "exploit for",
-    "exploit-db",
-    "metasploit module",
-    "poc exploit",
-    "rce payload",
-    "reverse shell",
-    "download exploit",
-]
 
 
 def is_cve(value: str) -> bool:
     return bool(_CVE_RE.match(value.strip()))
-
-
-def blocked_query_reason(query: str) -> Optional[str]:
-    lowered = query.lower()
-    for term in _BLOCKED_TERMS:
-        if term in lowered:
-            return f"La consulta contiene un termino bloqueado: '{term}'."
-    return None
 
 
 ESTADO_VERIFICADO = "verificado"
@@ -273,10 +256,6 @@ def _cpe_coincidente(cve_data: dict, producto: str, version: str) -> Optional[di
                 ):
                     return cm
     return None
-
-
-def _cve_afecta(cve_data: dict, producto: str, version: str) -> bool:
-    return _cpe_coincidente(cve_data, producto, version) is not None
 
 
 def describir_coincidencia_cpe(cpe_match: dict) -> str:

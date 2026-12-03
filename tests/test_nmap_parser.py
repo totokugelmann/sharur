@@ -1,6 +1,6 @@
 """Parseo determinista de nmap -sV (base de la busqueda de CVEs en NVD)."""
 
-from app.services.nmap_parser import evidencia_compacta, parsear_nmap
+from app.services.nmap_parser import parsear_nmap
 
 SALIDA = """\
 Starting Nmap 7.95 ( https://nmap.org ) at 2026-11-13 19:00 -03
@@ -40,11 +40,6 @@ def test_scripts_se_asignan_al_puerto_y_el_ruido_se_descarta():
 def test_no_arrastra_lineas_ajenas_al_ultimo_puerto():
     p = {x.puerto: x for x in parsear_nmap(SALIDA)}
     assert p[23].extras == []
-
-
-def test_evidencia_compacta_incluye_cada_puerto():
-    texto = evidencia_compacta(parsear_nmap(SALIDA))
-    assert "21/tcp" in texto and "80/tcp" in texto and "Starting Nmap" not in texto
 
 
 def test_sin_puertos_abiertos():

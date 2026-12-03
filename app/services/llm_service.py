@@ -62,9 +62,6 @@ def ask_ollama(evidence_blob: str) -> Optional[Dict[str, Any]]:
     return resp.json()
 
 
-def normalize_whitespace(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
-
 def _norm_linea(s: str) -> str:
     s = re.sub(r"^[\s|_]+", "", s)
     return re.sub(r"\s+", " ", s).strip().lower()

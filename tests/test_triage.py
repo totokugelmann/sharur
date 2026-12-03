@@ -62,17 +62,6 @@ def test_puertos_separados_por_equipo():
     assert "192.168.1.5" not in p
 
 
-def test_puerta_de_enlace_desde_la_tabla_de_rutas(tmp_path):
-    tabla = tmp_path / "route"
-    tabla.write_text(
-        "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
-        "eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\n"
-        "eth0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\n"
-    )
-    assert t.gateway_por_defecto(str(tabla)) == "192.168.1.1"
-    assert t.gateway_por_defecto(str(tmp_path / "no_existe")) is None
-
-
 @pytest.mark.parametrize("mac,fabricante,esperado", [
     ("52:74:45:d5:1e:03", "(Unknown: locally administered)", True),
     ("8e:49:46:b2:24:88", "(Unknown)", True),

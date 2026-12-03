@@ -21,7 +21,6 @@ from typing import List, Optional
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.logging import logger
 from app.core.security import sha256_of_text
 from app.models.auditoria import TipoEvento
 from app.services import auditoria_service
@@ -62,7 +61,7 @@ def ejecutar_comando_consola(
     if motivo_bloqueo:
         auditoria_service.registrar_evento(
             db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_RECHAZADA_GATING,
-            descripcion=f"Consola: comando bloqueado por política.",
+            descripcion="Consola: comando bloqueado por política.",
             actor_username=username, detalle={"comando": comando_str, "motivo": motivo_bloqueo}
         )
         return ResultadoComandoConsola(
@@ -175,7 +174,7 @@ def ejecutar_comando_consola(
     ruta_archivo = os.path.join(dir_evidencia, nombre_archivo)
     
     with open(ruta_archivo, "w", encoding="utf-8") as f:
-        f.write(f"=== REGISTRO DE CONSOLA SHARUR ===\n")
+        f.write("=== REGISTRO DE CONSOLA SHARUR ===\n")
         f.write(f"Fecha: {datetime.now().isoformat()}\n")
         f.write(f"Caso ID: {caso_id}\n")
         f.write(f"Operador: {username}\n")

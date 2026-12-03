@@ -1,6 +1,5 @@
-"""Exportacion del informe: genera HTML con riesgo y cadena, y lo audita con su hash."""
+"""Exportacion del informe: genera HTML con evidencia y cadena, y lo audita con su hash."""
 
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine
@@ -48,7 +47,8 @@ def test_exporta_html_con_hash_y_lo_audita(db):
     assert res["formato"] == "html"
     assert len(res["hash_sha256"]) == 64
     html = open(res["ruta"], encoding="utf-8").read()
-    assert "CRITICO" in html and "CVE-2011-2523" in html
+    assert "CRITICA" in html and "CVE-2011-2523" in html      # severidad del hallazgo, desde el CVSS
+    assert "Nivel de Riesgo" not in html                     # no se hace una auditoria de seguridad
 
     from app.models.auditoria import EventoAuditoria, TipoEvento
     ev = db.query(EventoAuditoria).filter(

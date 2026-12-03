@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.core import reloj
+from app.core.config import get_settings
 from app.models.auditoria import EventoAuditoria
 from app.models.caso import Caso, EstadoCaso
 from app.models.hallazgo import Hallazgo
@@ -66,6 +67,17 @@ def caso_operable(db: Session, caso_id: int, usuario: Usuario) -> Caso:
     if caso.estado != EstadoCaso.ABIERTO:
         raise seguridad.Prohibido("El caso está cerrado: ya no se puede operar.")
     return caso
+
+
+def explicar_error_de_informe(exc: Exception) -> str:
+    texto = f"No se pudo generar el informe: {exc}."
+    if isinstance(exc, PermissionError):
+        from app.web.arranque import comando_para_arreglar
+        config = get_settings()
+        texto += (" La carpeta de informes no es de tu usuario (seguramente la creó la CLI cuando corría con "
+                  "sudo). Arreglalo una sola vez con: "
+                  + comando_para_arreglar([config.REPORTS_DIR, config.EVIDENCE_STORAGE_DIR, config.LOG_DIR]))
+    return texto
 
 
 def estado_orden(orden, hoy: date) -> tuple[str, str]:
@@ -277,7 +289,9 @@ def cerrar(caso_id: int, request: Request, formulario=Depends(leer_formulario),
         informe = reporte_service.exportar_informe(db, caso, registrar=False, actor=usuario.username)
         texto += f" Informe generado ({informe['formato'].upper()})."
     except Exception as exc:  # el cierre ya quedó firme; el informe se puede volver a generar
-        texto += f" El informe no se pudo generar ({exc}); generalo desde esta página."
+        seguridad.avisar(request, texto)
+        seguridad.avisar(request, explicar_error_de_informe(exc) + " Después generalo desde esta página.", "error")
+        return ir(f"/casos/{caso.id}")
     seguridad.avisar(request, texto)
     return ir(f"/casos/{caso.id}")
 
@@ -292,9 +306,14 @@ def generar_informe(caso_id: int, request: Request, formulario=Depends(leer_form
     if abierto:
         caso = caso_operable(db, caso_id, usuario)   # un informe parcial lo pide el operador y queda en la cadena
     formato = "pdf" if formulario.get("formato") == "pdf" else "html"
-    informe = reporte_service.exportar_informe(db, caso, formato=formato, registrar=abierto,
-                                               actor=usuario.username)
-    db.commit()
+    try:
+        informe = reporte_service.exportar_informe(db, caso, formato=formato, registrar=abierto,
+                                                   actor=usuario.username)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        seguridad.avisar(request, explicar_error_de_informe(exc), "error")
+        return ir(f"/casos/{caso.id}")
     texto = f"Informe generado ({informe['formato'].upper()}). SHA-256: {informe['hash_sha256']}"
     if formato == "pdf" and informe["formato"] != "pdf":
         texto += " (no hay motor de PDF instalado: se generó en HTML)"

@@ -143,6 +143,19 @@ def _manejadores(app: FastAPI) -> None:
         return mostrar(request, "error.html", {"titulo": "Error", "mensaje": str(exc.detail)},
                        estado=exc.status_code)
 
+    @app.exception_handler(Exception)
+    async def _inesperado(request: Request, exc: Exception):
+        # Lo atiende el middleware más externo, fuera de la sesión: se arma sin usuario ni avisos.
+        logger.exception("Error inesperado en %s %s", request.method, request.url.path)
+        respuesta = request.app.state.plantillas.TemplateResponse(request, "error.html", {
+            "usuario": None, "csrf": "", "avisos": [], "titulo": "Error inesperado",
+            "mensaje": "No se pudo completar la acción. El detalle quedó en la terminal donde corre Sharur "
+                       "y en logs/: copialo si tenés que reportarlo.",
+        }, status_code=500)
+        respuesta.headers["Cache-Control"] = "no-store"
+        respuesta.headers["Content-Security-Policy"] = seguridad.CSP_PAGINAS
+        return respuesta
+
     @app.exception_handler(OperationalError)
     async def _sin_base(request: Request, exc: OperationalError):
         logger.error("Sin conexión con la base de datos: %s", exc)

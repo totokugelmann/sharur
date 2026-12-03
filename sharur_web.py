@@ -53,7 +53,6 @@ def _direcciones() -> list[str]:
 
 def main() -> int:
     from app.core.config import get_settings
-    from app.web.seguridad import leer_redes
 
     s = get_settings()
     local = s.WEB_HOST in LOCALES
@@ -63,6 +62,15 @@ def main() -> int:
         print("[!] No inicies la web como root. Las herramientas de red usan permisos propios:")
         print("    sudo scripts/web/permisos_herramientas.sh  (una sola vez)")
         return 1
+    from app.web.arranque import carpetas_sin_permiso, comando_para_arreglar
+    carpetas = [s.REPORTS_DIR, s.EVIDENCE_STORAGE_DIR, s.LOG_DIR]
+    malas = carpetas_sin_permiso(carpetas)
+    if malas:
+        print("[!] Sharur no puede escribir en estas rutas (seguramente las creó la CLI cuando corría con sudo):")
+        for ruta in malas:
+            print(f"    {ruta}")
+        print(f"    Arreglalo una sola vez con:  {comando_para_arreglar(carpetas)}")
+        return 1
     if not local and not tls:
         print("[!] Para entrar desde la red local (WEB_HOST distinto de 127.0.0.1) hace falta HTTPS:")
         print("    scripts/web/generar_certificado.sh y WEB_CERTIFICADO / WEB_CLAVE_CERTIFICADO en el .env.")
@@ -71,6 +79,7 @@ def main() -> int:
         if not os.path.isfile(archivo):
             print(f"[!] No existe {archivo}: generalo con scripts/web/generar_certificado.sh")
             return 1
+    from app.web.seguridad import leer_redes
     try:
         redes = leer_redes(s.WEB_REDES_PERMITIDAS)
     except ValueError as exc:

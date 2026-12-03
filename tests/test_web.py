@@ -528,3 +528,114 @@ def test_interfaces_desde_ip_json():
     assert i["eth0"].red == "10.20.0.0/16" and i["eth0"].a_escanear == "10.20.0.0/24"   # red grande: se acota
     assert i["tap0"].a_escanear == "192.168.1.0/24" and i["tap0"].gateway is None and i["tap0"].capa2
     assert not i["tun0"].capa2
+
+
+# ── Errores al generar el informe y errores inesperados ─────────────
+def test_informe_que_no_se_puede_escribir_avisa_como_arreglarlo(entorno, monkeypatch):
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+
+    def sin_permiso(*a, **k):
+        raise PermissionError(13, "Permission denied", "./reports/informe_caso_1.pdf")
+    monkeypatch.setattr(reporte_service, "exportar_informe", sin_permiso)
+    r = c.post(f"/casos/{caso_id}/cerrar", data={"csrf": csrf(c, f"/casos/{caso_id}/cerrar"), "motivo": "Fin del procedimiento"})
+    assert r.status_code == 200 and "cerrado y sellado" in r.text      # el cierre queda firme igual
+    assert "No se pudo generar el informe" in r.text and "sudo chown -R" in r.text
+    r = c.post(f"/casos/{caso_id}/informe", data={"csrf": csrf(c, f"/casos/{caso_id}"), "formato": "pdf"})
+    assert r.status_code == 200 and "Permission denied" in r.text and "sudo chown -R" in r.text
+
+
+def test_error_inesperado_muestra_una_pagina_propia(entorno, monkeypatch):
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    monkeypatch.setattr(reporte_service, "informes_del_caso", lambda caso_id: 1 / 0)
+    r = TestClient(entorno.app, client=("127.0.0.1", 50000), raise_server_exceptions=False,
+                   cookies=c.cookies).get(f"/casos/{caso_id}")
+    assert r.status_code == 500 and "Error inesperado" in r.text and "terminal donde corre Sharur" in r.text
+    assert "ZeroDivisionError" not in r.text and r.headers["cache-control"] == "no-store"
+
+
+def test_carpetas_sin_permiso_al_iniciar(tmp_path):
+    from app.web.arranque import carpetas_sin_permiso, comando_para_arreglar
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "informe_caso_1_20261202_120000.html").write_text("x")
+    (tmp_path / "logs").mkdir()
+    ajenas = {str(reports), str(reports / "informe_caso_1_20261202_120000.html")}
+    sin_permiso = carpetas_sin_permiso([str(reports), str(tmp_path / "logs"), str(tmp_path / "no_existe")],
+                                       acceso=lambda ruta, modo: ruta not in ajenas)
+    assert set(sin_permiso) == ajenas
+    assert comando_para_arreglar(["./reports", "./evidence_storage/", "./logs"]) == \
+        'sudo chown -R "$USER": reports evidence_storage logs'
+
+
+# ── Consola: objetivo tomado del triage ─────────────────────────────
+def _dos_objetivos(entorno, caso_id):
+    from app.services import triage_service
+    _triage_hecho(entorno, caso_id)
+    db = entorno.db()
+    tele = db.query(Dispositivo).filter_by(identificador="192.168.1.36").one()
+    triage_service.registrar_decision(db, caso_id, tele, True, None, "op1")
+    db.commit()
+    db.close()
+
+
+def _respuestas(*valores):
+    pendientes = list(valores)
+    return lambda prompt="": pendientes.pop(0)
+
+
+def _aprobados(entorno, caso_id):
+    return [e.descripcion.split("para ")[-1].rstrip(".") for e in eventos(entorno, caso_id, TipoEvento.ACCION_AUTORIZADA)
+            if "Gating APROBADO" in e.descripcion]
+
+
+def test_consola_sin_objetivos_no_pide_ip(entorno, capsys):
+    from app.cli import consola
+    caso_id = crear_caso(entorno)
+    db = entorno.db()
+    caso, usuario = db.get(Caso, caso_id), db.get(Usuario, 3)
+    assert consola.elegir_objetivo(db, caso, usuario, lambda p="": pytest.fail("no debería preguntar")) is None
+    assert "No hay equipos marcados como OBJETIVO" in capsys.readouterr().out
+    db.close()
+
+
+def test_consola_con_un_objetivo_lo_fija_sola(entorno):
+    from app.cli import consola
+    caso_id = crear_caso(entorno)
+    _triage_hecho(entorno, caso_id)                       # un solo objetivo: 192.168.1.2
+    db = entorno.db()
+    caso, usuario = db.get(Caso, caso_id), db.get(Usuario, 3)
+    assert consola.elegir_objetivo(db, caso, usuario, lambda p="": pytest.fail("no debería preguntar")) == "192.168.1.2"
+    db.close()
+    assert _aprobados(entorno, caso_id) == ["192.168.1.2"]
+
+
+def test_consola_con_varios_objetivos_se_elige_y_se_cambia(entorno, capsys):
+    from app.cli import consola
+    caso_id = crear_caso(entorno)
+    _dos_objetivos(entorno, caso_id)
+    db = entorno.db()
+    caso, usuario = db.get(Caso, caso_id), db.get(Usuario, 3)
+    consola.bucle(db, caso, usuario, _respuestas("9", "2", "rm -rf /tmp/x", "cambiar", "", "salir"))
+    db.close()
+    salida = capsys.readouterr().out
+    assert "[1] 192.168.1.2" in salida and "[2] 192.168.1.36" in salida and "Escribí un número del 1 al 2" in salida
+    assert _aprobados(entorno, caso_id) == ["192.168.1.36", "192.168.1.2"]
+    rechazos = eventos(entorno, caso_id, TipoEvento.ACCION_RECHAZADA_GATING)
+    assert len(rechazos) == 1 and "bloqueado por política" in rechazos[0].descripcion
+
+
+def test_consola_con_la_orden_vencida_no_fija_objetivo(entorno, capsys):
+    from app.cli import consola
+    caso_id = crear_caso(entorno)
+    _triage_hecho(entorno, caso_id)
+    db = entorno.db()
+    caso = db.get(Caso, caso_id)
+    caso.ordenes[0].vigente_hasta = HOY - timedelta(days=1)
+    caso.ordenes[0].vigente_desde = HOY - timedelta(days=5)
+    db.commit()
+    assert consola.elegir_objetivo(db, caso, db.get(Usuario, 3)) is None
+    db.close()
+    assert "ACCIÓN BLOQUEADA" in capsys.readouterr().out and "expirado" in eventos(
+        entorno, caso_id, TipoEvento.ACCION_RECHAZADA_GATING)[-1].descripcion

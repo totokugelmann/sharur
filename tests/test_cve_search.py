@@ -128,3 +128,34 @@ def test_error_local_de_tls_cuenta_como_nvd_no_disponible_sin_reintentar(monkeyp
     res = nvd.buscar_cves_por_producto("OpenSSH", "8.9p1")
     assert res.estado == nvd.ESTADO_NO_DISPONIBLE and "error local" in res.error
     assert len(llamadas) == 1
+
+
+# ── El producto tiene que coincidir, no sólo el fabricante (04/12) ──
+def _datos(criteria, **rango):
+    return {"configurations": [{"nodes": [{"cpeMatch": [{"vulnerable": True, "criteria": criteria, **rango}]}]}]}
+
+
+@pytest.mark.parametrize("criteria, rango, producto, version, coincide", [
+    ("cpe:2.3:a:apache:tomcat:*:*:*:*:*:*:*:*", {"versionEndExcluding": "9.0.50"}, "Apache httpd", "2.4.41", False),
+    ("cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*", {"versionEndExcluding": "2.4.42"}, "Apache httpd", "2.4.41", True),
+    ("cpe:2.3:o:microsoft:windows_10:*:*:*:*:*:*:*:*", {"versionEndExcluding": "10.0.19041"}, "Microsoft IIS httpd", "10.0", False),
+    ("cpe:2.3:a:microsoft:internet_information_services:10.0:*:*:*:*:*:*:*", {}, "Microsoft IIS httpd", "10.0", True),
+    ("cpe:2.3:a:samba:samba:*:*:*:*:*:*:*:*", {"versionEndExcluding": "3.0.25"}, "Samba smbd", "3.0.20-Debian", True),
+    ("cpe:2.3:a:samba:distcc:*:*:*:*:*:*:*:*", {"versionEndExcluding": "4.0"}, "Samba smbd", "3.0.20-Debian", False),
+    ("cpe:2.3:a:palletsprojects:werkzeug:*:*:*:*:*:*:*:*", {"versionEndExcluding": "2.0"}, "Werkzeug httpd", "1.0.1", True),
+    ("cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*", {"versionEndExcluding": "5.0"}, "OpenSSH", "4.7p1", True),
+])
+def test_el_fabricante_solo_no_alcanza(criteria, rango, producto, version, coincide):
+    assert (nvd._cpe_coincidente(_datos(criteria, **rango), producto, version) is not None) is coincide
+
+
+def test_se_busca_con_el_nombre_de_la_nvd_y_se_informa_el_total(monkeypatch):
+    pedidos = []
+    cves = [_cve(f"CVE-2020-{n:04d}", "cpe:2.3:a:apache:http_server:2.4.41:*:*:*:*:*:*:*", float(n)) for n in range(1, 8)]
+    monkeypatch.setattr(nvd, "_consultar_nvd", lambda params, *a: pedidos.append(params) or (
+        {"totalResults": 7, "vulnerabilities": cves}, None))
+    r = nvd.buscar_cves_por_producto("Apache httpd", "2.4.41")
+    assert pedidos[0]["keywordSearch"] == "Apache HTTP Server" and r.termino == "Apache HTTP Server"
+    assert r.total == 7 and len(r.cves) == 5 and r.cves[0].cve_id == "CVE-2020-0007" and not r.incompleta
+    assert nvd.equivalencia("Microsoft SQL Server 2019")[0] == "Microsoft SQL Server"
+    assert nvd.equivalencia("Werkzeug httpd") == ("Werkzeug httpd", None)

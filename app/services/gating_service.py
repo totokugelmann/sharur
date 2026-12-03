@@ -22,10 +22,12 @@ def evaluar_gating(db: Session, caso_id: int, usuario: Usuario, target_ip: str =
     # 2. Usuario
     if not usuario.activo:
         return _rechazar(db, caso_id, usuario, target_ip, "El usuario está dado de baja.")
-    if usuario.rol == RolUsuario.OPERADOR:
-        asignado = db.query(CasoOperador).filter_by(caso_id=caso_id, usuario_id=usuario.id).first()
-        if not asignado:
-            return _rechazar(db, caso_id, usuario, target_ip, "El operador no está asignado a este caso.")
+    # La web y la consola ya filtran por rol; el gating lo exige igual (defensa en profundidad).
+    if usuario.rol != RolUsuario.OPERADOR:
+        return _rechazar(db, caso_id, usuario, target_ip, "Sólo el operador asignado puede operar el caso.")
+    asignado = db.query(CasoOperador).filter_by(caso_id=caso_id, usuario_id=usuario.id).first()
+    if not asignado:
+        return _rechazar(db, caso_id, usuario, target_ip, "El operador no está asignado a este caso.")
 
     # 3. Orden Judicial (Fechas)
     orden = caso.ordenes[0] if caso.ordenes else None

@@ -1,15 +1,8 @@
-import enum
 from datetime import datetime, date
-from sqlalchemy import Date, DateTime, Enum, ForeignKey, String, Text, func
+from sqlalchemy import Date, DateTime, ForeignKey, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
-
-
-class EstadoOrden(str, enum.Enum):
-    VIGENTE = "vigente"
-    VENCIDA = "vencida"
-    CERRADA = "cerrada"
 
 
 class Orden(Base):
@@ -21,7 +14,8 @@ class Orden(Base):
     numero_orden: Mapped[str] = mapped_column(String(128))
     juez_firmante: Mapped[str] = mapped_column(String(256))
     
-    # Vigencia (Solo Fecha)
+    # Vigencia (solo fecha). Si está vigente se calcula con la fecha del servidor
+    # (gating_service, rutas_casos.estado_orden): no se guarda un estado aparte.
     vigente_desde: Mapped[date] = mapped_column(Date)
     vigente_hasta: Mapped[date] = mapped_column(Date)
     
@@ -32,7 +26,6 @@ class Orden(Base):
     # Fundamento unificado
     fundamento: Mapped[str] = mapped_column(Text)
     
-    estado: Mapped[EstadoOrden] = mapped_column(Enum(EstadoOrden), default=EstadoOrden.VIGENTE)
     creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now())
 
     # Relaciones

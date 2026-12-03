@@ -6,6 +6,8 @@ from sqlalchemy import DateTime
 
 
 class EstadoCaso(str, enum.Enum):
+    # EN_CURSO y CERRADO_AUTOMATICO no se usan: quedan porque PostgreSQL no
+    # permite quitar valores de un enum.
     ABIERTO = "abierto"
     EN_CURSO = "en_curso"
     CERRADO_MANUAL = "cerrado_manual"

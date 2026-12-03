@@ -226,3 +226,14 @@ def test_ip_que_aparece_con_otra_mac_vuelve_a_pendiente(entorno):
     autorizado, motivo = gating_service.evaluar_gating(db, caso.id, op, "192.168.1.2")
     assert not autorizado and "PENDIENTE" in motivo
     assert auditoria_service.verificar_cadena(db, caso.id)["integra"]
+
+
+def test_el_gating_solo_autoriza_al_operador(entorno):
+    db, caso, orden, op, clasificados = entorno
+    disp = {d.identificador: d for d in t.registrar_inventario(db, caso.id, orden.id, "op", clasificados)}
+    t.registrar_decision(db, caso.id, disp["192.168.1.2"], True, None, "op")
+    secre = Usuario(username="secre", password_hash="x", rol=RolUsuario.SECRETARIO)
+    db.add(secre)
+    db.commit()
+    assert gating_service.evaluar_gating(db, caso.id, secre, "192.168.1.2") == \
+        (False, "Sólo el operador asignado puede operar el caso.")

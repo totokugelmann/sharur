@@ -322,7 +322,7 @@ def generar_informe(caso_id: int, request: Request, formulario=Depends(leer_form
         return ir(f"/casos/{caso.id}")
     texto = f"Informe generado ({informe['formato'].upper()}). SHA-256: {informe['hash_sha256']}"
     if formato == "pdf" and informe["formato"] != "pdf":
-        texto += " (no hay motor de PDF instalado: se generó en HTML)"
+        texto += f" (no se pudo generar el PDF: {informe['aviso_pdf']}; se generó en HTML)"
     seguridad.avisar(request, texto + ".")
     return ir(f"/casos/{caso.id}")
 

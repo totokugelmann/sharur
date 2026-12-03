@@ -1,15 +1,21 @@
 """
 Sharur SAIC - app/services/reporte_service.py
 
-Genera el informe pericial final en HTML/PDF.
-Incluye datos de la orden judicial, el triage de equipos y separa
-la evidencia dura (validada por NVD) de las sugerencias de la IA.
+Genera el informe de procedimiento del caso en HTML/PDF: la orden
+judicial, la red de trabajo y el triage, la evidencia confirmada por la
+NVD, un anexo con las sugerencias del modelo (orientativas, no son
+evidencia) y la cadena de auditoría. Es el respaldo técnico del acta de
+procedimiento, que se redacta aparte.
+
+Las fechas y horas se muestran en la zona horaria del juzgado (ZONA_HORARIA).
 """
 
 import html
 import os
 import re
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy.orm import Session
 
@@ -32,6 +38,31 @@ except Exception:
 
 def _e(valor) -> str:
     return html.escape(str(valor if valor is not None else "-"))
+
+
+def _zona():
+    try:
+        return ZoneInfo(get_settings().ZONA_HORARIA)
+    except (ZoneInfoNotFoundError, ValueError):
+        return timezone(timedelta(hours=-3))
+
+
+def _fecha_hora(valor) -> str:
+    """Fecha y hora en la zona del juzgado: 03/12/2026 18:15:02. Acepta datetime o texto ISO."""
+    if not valor:
+        return "-"
+    if isinstance(valor, str):
+        try:
+            valor = datetime.fromisoformat(valor)
+        except ValueError:
+            return _e(valor)
+    if isinstance(valor, datetime):
+        if valor.tzinfo is None:
+            valor = valor.replace(tzinfo=timezone.utc)
+        return valor.astimezone(_zona()).strftime("%d/%m/%Y %H:%M:%S")
+    if isinstance(valor, date):
+        return valor.strftime("%d/%m/%Y")
+    return _e(valor)
 
 
 def _tabla_triage(dispositivos: list[Dispositivo]) -> str:
@@ -120,10 +151,10 @@ def _tabla_redes(eventos: list[EventoAuditoria]) -> str:
     for e in redes:
         d = json.loads(e.detalle_json or "{}")
         filas.append(
-            f"<tr><td>{_e(e.timestamp_iso)}</td><td>{_e(d.get('nombre'))}</td>"
+            f"<tr><td>{_fecha_hora(e.timestamp_iso)}</td><td>{_e(d.get('nombre'))}</td>"
             f"<td>{_e(d.get('ip'))}/{_e(d.get('prefijo'))}</td><td>{_e(d.get('a_escanear'))}</td>"
             f"<td>{_e(d.get('gateway') or '-')}</td><td>{_e(e.actor_username)}</td></tr>")
-    return ("<table><tr><th>Momento (UTC)</th><th>Interfaz</th><th>IP de la estación</th><th>Red escaneada</th>"
+    return ("<table><tr><th>Momento</th><th>Interfaz</th><th>IP de la estación</th><th>Red escaneada</th>"
             "<th>Puerta de enlace</th><th>Operador</th></tr>" + "".join(filas) + "</table>")
 
 
@@ -161,6 +192,7 @@ def construir_html(db: Session, caso: Caso) -> str:
     )
     
     verif = auditoria_service.verificar_cadena(db, caso.id)
+    abierto = caso.estado == EstadoCaso.ABIERTO
     
     # 3. Armar HTML
     html_orden = ""
@@ -171,7 +203,7 @@ def construir_html(db: Session, caso: Caso) -> str:
          <tr><td>Juez Firmante</td><td>{_e(orden.juez_firmante)}</td></tr>
          <tr><td>Alcance Autorizado</td><td>{_e(orden.alcance)}</td></tr>
          <tr><td>Fundamento Legal</td><td>{_e(orden.fundamento)}</td></tr>
-         <tr><td>Vigencia</td><td>{_e(orden.vigente_desde)} hasta {_e(orden.vigente_hasta)}</td></tr>
+         <tr><td>Vigencia</td><td>{_fecha_hora(orden.vigente_desde)} al {_fecha_hora(orden.vigente_hasta)}</td></tr>
         </table>
         """
     else:
@@ -179,7 +211,7 @@ def construir_html(db: Session, caso: Caso) -> str:
 
     return f"""<!doctype html>
 <html lang="es"><head><meta charset="utf-8">
-<title>Informe Pericial - Caso {_e(caso.numero_causa)}</title>
+<title>Informe de procedimiento - Caso #{_e(caso.id)}</title>
 <style>
  body {{ font-family: system-ui, sans-serif; margin: 2rem; color: #111; line-height: 1.5; }}
  h1, h2 {{ border-bottom: 2px solid #333; padding-bottom: .3rem; margin-top: 2rem; }}
@@ -195,11 +227,13 @@ def construir_html(db: Session, caso: Caso) -> str:
  .anexo {{ background: #fff3e0; border-left: 4px solid #ff9800; padding: 1rem; margin-top: 2rem; }}
 </style></head><body>
 
-<h1>Informe Pericial Forense — Caso {_e(caso.numero_causa)}</h1>
+<h1>Informe de procedimiento — Caso #{_e(caso.id)}</h1>
 <p><strong>Expediente:</strong> {_e(caso.numero_causa)} | <strong>Oficio:</strong> {_e(caso.numero_oficio)}</p>
-<p><strong>Operador Asignado:</strong> {_e(operador_asignado)} | <strong>Estado:</strong> {_e(caso.estado.value)}</p>
-<p><strong>Creado:</strong> {_e(caso.creado_en)} | <strong>Cerrado:</strong> {_e(caso.cerrado_en)}</p>
-<p><strong>Hash del Reporte Final (SHA-256):</strong><br><code>{_e(caso.hash_reporte_final)}</code></p>
+<p><strong>Operador asignado:</strong> {_e(operador_asignado)} | <strong>Estado:</strong> {'abierto' if abierto else 'cerrado'}</p>
+<p><strong>Creado:</strong> {_fecha_hora(caso.creado_en)} | <strong>Cerrado:</strong> {_fecha_hora(caso.cerrado_en)}
+ <small>(hora de {_e(get_settings().ZONA_HORARIA)})</small></p>
+{'<p><strong>Informe parcial:</strong> el caso sigue abierto; el hash final se calcula al cerrarlo.</p>' if abierto else
+ f'<p><strong>Hash final del caso (SHA-256):</strong><br><code>{_e(caso.hash_reporte_final)}</code></p>'}
 
 <h2>1. Orden Judicial (Art. 285)</h2>
 {html_orden}
@@ -210,11 +244,12 @@ def construir_html(db: Session, caso: Caso) -> str:
 {_tabla_triage(dispositivos)}
 
 <h2>3. Evidencia Confirmada (Validada por NVD)</h2>
+<p><em>CVE que la NVD asocia al producto y la versión que informó nmap (regla CPE y rango de versiones).</em></p>
 {_tabla_hallazgos(evidencia_dura)}
 
 <div class="anexo">
 <h2>4. Anexo: Sugerencias Orientativas de la IA</h2>
-<p><em>Las siguientes observaciones fueron generadas por el modelo de lenguaje local (LLM). No cuentan con validación en la base de datos oficial del NVD y se presentan a modo de orientación para el perito, no como evidencia concluyente.</em></p>
+<p><em>Las siguientes observaciones las propuso el modelo de lenguaje local (LLM) y se presentan a modo de orientación para el perito, no como evidencia. Aunque citen la salida de nmap o nombren un CVE que existe en la NVD, no se verificó que se apliquen al equipo.</em></p>
 {_tabla_hallazgos(sugerencias_ia)}
 </div>
 
@@ -263,15 +298,19 @@ def exportar_informe(
 
     ruta_final = ruta_html
     formato_final = "html"
-    
+    aviso_pdf = None
+
     if formato == "pdf":
         ruta_pdf = os.path.join(_REPORTS_DIR, base + ".pdf")
         try:
             from weasyprint import HTML
             HTML(string=contenido).write_pdf(ruta_pdf)
             ruta_final, formato_final = ruta_pdf, "pdf"
-        except Exception:
-            pass
+        except ImportError:
+            aviso_pdf = "no está instalado el motor de PDF (weasyprint)"
+        except Exception as exc:   # el HTML ya está generado: se entrega ese
+            logger.warning("No se pudo generar el PDF del caso %s: %s", caso.id, exc)
+            aviso_pdf = f"falló el motor de PDF ({exc})"
 
     hash_archivo = sha256_of_file(ruta_final)
 
@@ -293,5 +332,5 @@ def exportar_informe(
 
     return {
         "ruta": ruta_final, "formato": formato_final,
-        "hash_sha256": hash_archivo, "auditado": auditado,
+        "hash_sha256": hash_archivo, "auditado": auditado, "aviso_pdf": aviso_pdf,
     }

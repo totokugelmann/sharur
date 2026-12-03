@@ -17,9 +17,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
     # ── Identidad de la aplicacion ──────────────────────────────
-    APP_NAME: str = "Sharur SAIC"
-    APP_ENV: str = "development"  # development | staging | production
-    APP_VERSION: str = "2.0.0"
+    # APP_ENV no se usa, pero está en los .env existentes: si se quitara, esos
+    # .env dejarían de cargar ("Extra inputs are not permitted").
+    APP_ENV: str = "development"
+    APP_VERSION: str = "3.0.0"
 
     # ── Base de datos ────────────────────────────────────────────
     # Hace match con las credenciales del script scripts/init_db.sql
@@ -47,14 +48,10 @@ class Settings(BaseSettings):
     # Terminal para la consola libre. Vacío: se busca una instalada.
     WEB_TERMINAL: str = ""
 
-    # ── Roles (Para la futura gestión de usuarios) ───────────────
-    ROLE_ADMIN: str = "admin"
-    ROLE_OPERADOR: str = "operador"
-
     # ── LLM local (Ollama) para analisis evidence-first ─────────
     OLLAMA_URL: str = "http://localhost:11434/api/chat"
     OLLAMA_MODEL: str = "sharur-qwen"
-    OLLAMA_TIMEOUT: int = 1800
+    OLLAMA_TIMEOUT: int = 600   # segundos; el mismo valor que .env.example
 
     # ── Fuente autoritativa de CVEs (NVD) ────────────────────────
     NVD_API_URL: str = "https://services.nvd.nist.gov/rest/json/cves/2.0"

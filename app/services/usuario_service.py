@@ -19,11 +19,6 @@ def crear_usuario(db: Session, username: str, password: str, rol: RolUsuario) ->
     return user
 
 
-def listar_usuarios(db: Session) -> list[Usuario]:
-    """Devuelve solo los usuarios activos."""
-    return db.query(Usuario).filter(Usuario.activo == True).all()
-
-
 def desactivar_usuario(db: Session, username: str) -> bool:
     """Baja lógica: no se borra de la base para no romper la auditoría."""
     user = db.query(Usuario).filter(Usuario.username == username).first()

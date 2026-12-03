@@ -16,11 +16,10 @@ from sqlalchemy.orm import Session
 from app.core import reloj
 from app.core.logging import logger
 from app.core.security import sha256_of_file
-from app.core.utils import utc_now
 from app.models.auditoria import EventoAuditoria, TipoEvento
 from app.models.caso import Caso, EstadoCaso
 from app.models.hallazgo import ConfianzaHallazgo, Hallazgo
-from app.models.dispositivo import Dispositivo, EstadoDispositivo
+from app.models.dispositivo import Dispositivo
 from app.models.usuario import CasoOperador, Usuario
 from app.services import auditoria_service
 

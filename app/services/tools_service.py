@@ -3,7 +3,6 @@ Sharur SAIC - app/services/tools_service.py
 """
 
 import os
-import shlex
 import shutil
 import subprocess
 import time
@@ -11,7 +10,6 @@ from dataclasses import dataclass
 from typing import List, Optional
 from sqlalchemy.orm import Session
 
-from app.core.logging import logger
 from app.core.security import sha256_of_text
 from app.models.auditoria import TipoEvento
 from app.services import auditoria_service
@@ -88,7 +86,6 @@ def _run_tool(command: List[str], tool_name: str, timeout: int = 120) -> ToolRes
 
 
 NMAP_PROFILES = {
-    "red_descubrimiento": ["-sn"],
     "red_identificacion": ["-sV", "-p", "62078,7000,8008,8009,554,9100,631,22,80,443,445"],
     "obj_default": ["-sV", "-sC", "--top-ports", "1000", "-T4"],
 }

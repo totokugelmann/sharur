@@ -1,6 +1,5 @@
 """Exportacion del informe: genera HTML con evidencia y cadena, y lo audita con su hash."""
 
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine

@@ -19,8 +19,6 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
-import socket
-import struct
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -135,20 +133,6 @@ def puertos_por_host(salida_nmap: str) -> dict[str, list[tuple[int, str]]]:
         if p and actual:
             resultado[actual].append((int(p.group(1)), p.group(3)))
     return resultado
-
-
-def gateway_por_defecto(ruta_tabla: str = "/proc/net/route") -> Optional[str]:
-    """IP de la puerta de enlace por defecto (Linux), o None si no se puede leer."""
-    try:
-        with open(ruta_tabla, encoding="ascii") as fh:
-            next(fh)
-            for linea in fh:
-                campos = linea.split()
-                if len(campos) >= 4 and campos[1] == "00000000" and int(campos[3], 16) & 0x2:
-                    return socket.inet_ntoa(struct.pack("<L", int(campos[2], 16)))
-    except (OSError, ValueError, StopIteration):
-        return None
-    return None
 
 
 def es_mac_aleatoria(mac: str, fabricante: str = "") -> bool:

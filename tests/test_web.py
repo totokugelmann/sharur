@@ -14,8 +14,8 @@ from app.core.security import hash_password
 from app.models.auditoria import EventoAuditoria, TipoEvento
 from app.models.base import Base
 from app.models.caso import Caso, EstadoCaso
-from app.models.dispositivo import Dispositivo, EstadoDispositivo
-from app.models.usuario import CasoOperador, RolUsuario, Usuario
+from app.models.dispositivo import Dispositivo
+from app.models.usuario import RolUsuario, Usuario
 from app.services import (analisis_ia_service, auditoria_service, orden_service, red_service, reporte_service,
                           tools_service)
 from app.services.tools_service import ToolResult

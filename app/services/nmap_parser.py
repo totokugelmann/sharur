@@ -76,7 +76,3 @@ def parsear_nmap(salida: str) -> list[PuertoNmap]:
             actual = None
 
     return puertos
-
-
-def evidencia_compacta(puertos: list[PuertoNmap]) -> str:
-    return "PUERTOS ABIERTOS:\n" + "\n".join(p.bloque for p in puertos)

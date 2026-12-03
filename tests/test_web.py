@@ -16,8 +16,8 @@ from app.models.base import Base
 from app.models.caso import Caso, EstadoCaso
 from app.models.dispositivo import Dispositivo
 from app.models.usuario import RolUsuario, Usuario
-from app.services import (analisis_ia_service, auditoria_service, orden_service, red_service, reporte_service,
-                          tools_service)
+from app.services import (analisis_ia_service, auditoria_service, caso_service, orden_service, red_service,
+                          reporte_service, tools_service)
 from app.services.tools_service import ToolResult
 from app.web import rutas_sesion, terminal
 from app.web.aplicacion import crear_app
@@ -451,6 +451,36 @@ def test_cierre_informe_y_verificacion(entorno):
     db.close()
     r = secre.get(f"/casos/{caso_id}/verificacion")
     assert "ALTERADA" in r.text and "#2" in r.text
+
+
+def test_con_la_consola_abierta_no_se_cierra_el_caso(entorno, monkeypatch):
+    from app.services import consola_service
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    monkeypatch.setattr(consola_service, "consola_abierta", lambda cid: cid == caso_id)
+    assert "Hay una consola libre abierta" in c.get(f"/casos/{caso_id}/cerrar").text
+    r = c.post(f"/casos/{caso_id}/cerrar", data={"csrf": csrf(c, f"/casos/{caso_id}"), "motivo": "Fin del procedimiento"})
+    assert "terminala con" in r.text and "no entraría en la cadena" in r.text
+    assert eventos(entorno, caso_id, TipoEvento.CASO_CERRADO_MANUAL) == []
+
+
+def test_consola_con_el_caso_cerrado_termina_sin_tocar_la_cadena(entorno, capsys):
+    from app.cli import consola
+    caso_id = crear_caso(entorno)
+    _triage_hecho(entorno, caso_id)
+    db = entorno.db()
+    op, caso = db.get(Usuario, 3), db.get(Caso, caso_id)       # consola abierta
+    c = ingresar(entorno, "op1")                                # y se cierra desde la web
+    c.post(f"/casos/{caso_id}/cerrar", data={"csrf": csrf(c, f"/casos/{caso_id}"), "motivo": "Fin del procedimiento"})
+    antes = len(eventos(entorno, caso_id))
+    consola.bucle(db, caso, op, entrada=lambda p="": "cambiar")
+    db.close()
+    assert "El caso se cerró" in capsys.readouterr().out
+    assert len(eventos(entorno, caso_id)) == antes
+    db = entorno.db()
+    caso = db.get(Caso, caso_id)
+    assert caso_service.recalcular_hash_final(db, caso) == caso.hash_reporte_final
+    db.close()
 
 
 def test_informe_parcial_lo_pide_el_operador_y_queda_en_la_cadena(entorno):

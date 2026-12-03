@@ -5,6 +5,7 @@ from app.core.config import get_settings
 
 
 @pytest.fixture(autouse=True)
-def evidencia_en_carpeta_temporal(tmp_path, monkeypatch):
-    """La evidencia cruda que guardan las pruebas va a una carpeta temporal, nunca a la del repositorio."""
+def carpetas_temporales(tmp_path, monkeypatch):
+    """La evidencia cruda y las marcas de consola de las pruebas van a una carpeta temporal, nunca al repositorio."""
     monkeypatch.setattr(get_settings(), "EVIDENCE_STORAGE_DIR", str(tmp_path / "evidencia"))
+    monkeypatch.setattr(get_settings(), "LOG_DIR", str(tmp_path / "logs"))

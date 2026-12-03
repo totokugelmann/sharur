@@ -19,6 +19,7 @@ python3 -c) no se pueden controlar con filtros: lo que garantiza la
 consola es que cada comando y su salida quedan registrados.
 """
 
+import glob
 import os
 import re
 import shlex
@@ -26,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import List, Optional
 
@@ -43,13 +45,68 @@ class ResultadoComandoConsola:
     ejecutado: bool
     binario: str
     argumentos: List[str]
-    status: str = ""  # "ok" | "error" | "abortado" | "comando_prohibido" | "target_invalido"
+    status: str = ""  # "ok" | "error" | "abortado" | "comando_prohibido" | "target_invalido" | "caso_cerrado"
     stdout: str = ""
     stderr: str = ""
     duracion_segundos: float = 0.0
     motivo_rechazo: Optional[str] = None
     evidencia_hash: Optional[str] = None
     ruta_evidencia: Optional[str] = None
+
+
+# ── Consolas abiertas ───────────────────────────────────────────────
+# La consola corre en otro proceso. Mientras está abierta deja una marca
+# (logs/consolas/caso_N_PID.abierta) y la web no deja cerrar el caso: un
+# comando que terminara después del cierre ya no podría entrar en la cadena.
+def _carpeta_marcas() -> str:
+    return os.path.join(get_settings().LOG_DIR, "consolas")
+
+
+def _es_consola_viva(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:   # el PID pudo quedar para otro programa: se confirma que sea la consola
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            return b"sharur_consola" in fh.read()
+    except OSError:
+        return True
+
+
+@contextmanager
+def consola_en_uso(caso_id: int):
+    os.makedirs(_carpeta_marcas(), exist_ok=True)
+    marca = os.path.join(_carpeta_marcas(), f"caso_{int(caso_id)}_{os.getpid()}.abierta")
+    with open(marca, "w", encoding="utf-8") as fh:
+        fh.write(str(os.getpid()))
+    try:
+        yield
+    finally:
+        try:
+            os.remove(marca)
+        except OSError:
+            pass
+
+
+def consola_abierta(caso_id: int) -> bool:
+    """¿Hay una consola libre abierta para este caso? Las marcas de consolas que ya no existen se borran."""
+    abierta = False
+    for marca in glob.glob(os.path.join(_carpeta_marcas(), f"caso_{int(caso_id)}_*.abierta")):
+        try:
+            pid = int(os.path.basename(marca).rsplit("_", 1)[1].split(".")[0])
+        except ValueError:
+            continue
+        if _es_consola_viva(pid):
+            abierta = True
+        else:
+            try:
+                os.remove(marca)
+            except OSError:
+                pass
+    return abierta
 
 
 def _contiene_patron_prohibido(comando_str: str) -> Optional[str]:
@@ -196,11 +253,16 @@ def ejecutar_comando_consola(
                "evidencia_hash": evidencia_hash, "ruta_evidencia": ruta}
     if error:
         detalle["error_evidencia"] = error
-    auditoria_service.registrar_evento(
-        db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_AUTORIZADA,
-        descripcion=f"Consola: '{comando_str}' ejecutado (status={status}).",
-        actor_username=username, detalle=detalle,
-    )
+    try:
+        auditoria_service.registrar_evento(
+            db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_AUTORIZADA,
+            descripcion=f"Consola: '{comando_str}' ejecutado (status={status}).",
+            actor_username=username, detalle=detalle,
+        )
+    except auditoria_service.CasoCerrado:
+        # Se cerró el caso mientras corría el comando: la cadena ya está
+        # sellada. La salida queda en el archivo de evidencia, fuera de ella.
+        status = "caso_cerrado"
 
     return ResultadoComandoConsola(
         ejecutado=True, binario=binario, argumentos=argumentos,

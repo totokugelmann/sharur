@@ -21,7 +21,7 @@ from app.models.auditoria import EventoAuditoria
 from app.models.caso import Caso, EstadoCaso
 from app.models.hallazgo import Hallazgo
 from app.models.usuario import CasoOperador, RolUsuario, Usuario
-from app.services import (auditoria_service, caso_service, orden_service, reporte_service,
+from app.services import (auditoria_service, caso_service, consola_service, orden_service, reporte_service,
                           triage_service)
 from app.web import seguridad
 from app.web.aplicacion import ir, mostrar
@@ -261,7 +261,8 @@ def ver_cierre(caso_id: int, request: Request, db: Session = Depends(obtener_db)
                usuario: Usuario = Depends(solo_operador)):
     caso = caso_operable(db, caso_id, usuario)
     return mostrar(request, "cerrar.html", {
-        "caso": caso, "trabajo": request.app.state.trabajos.activo_del_caso(caso.id)}, usuario=usuario)
+        "caso": caso, "trabajo": request.app.state.trabajos.activo_del_caso(caso.id),
+        "consola": consola_service.consola_abierta(caso.id)}, usuario=usuario)
 
 
 @router.post("/casos/{caso_id}/cerrar")
@@ -271,6 +272,11 @@ def cerrar(caso_id: int, request: Request, formulario=Depends(leer_formulario),
     caso = caso_operable(db, caso_id, usuario)
     if request.app.state.trabajos.activo_del_caso(caso.id):
         seguridad.avisar(request, "Hay un trabajo en curso en este caso: esperá a que termine para cerrarlo.", "error")
+        return ir(f"/casos/{caso.id}")
+    if consola_service.consola_abierta(caso.id):
+        seguridad.avisar(request, "Hay una consola libre abierta en este caso: terminala con 'salir' antes de "
+                                  "cerrarlo. Un comando que terminara después del cierre ya no entraría en la cadena.",
+                         "error")
         return ir(f"/casos/{caso.id}")
     motivo = str(formulario.get("motivo", "")).strip()
     if len(motivo) < 5:

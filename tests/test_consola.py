@@ -103,3 +103,40 @@ def test_si_no_se_puede_guardar_la_evidencia_el_comando_igual_queda_en_la_cadena
     detalle = json.loads(_eventos(db, TipoEvento.ACCION_AUTORIZADA)[0].detalle_json)
     assert detalle["evidencia_hash"] == hashlib.sha256(f"hola {OBJ}\n".encode()).hexdigest()
     assert detalle["error_evidencia"]
+
+
+# ── Caso cerrado y consola abierta ──────────────────────────────────
+def test_comando_que_termina_despues_del_cierre_no_entra_en_la_cadena(db, monkeypatch):
+    from app.models.caso import Caso
+    real = consola_service.subprocess.Popen
+
+    def cierra_mientras_corre(*a, **k):    # el operador cierra el caso en la web mientras corre el comando
+        otra = sessionmaker(bind=db.get_bind())()
+        caso_service.cerrar_caso(otra, otra.get(Caso, 1), "Fin del procedimiento", "op1")
+        otra.commit()
+        otra.close()
+        return real(*a, **k)
+    monkeypatch.setattr(consola_service.subprocess, "Popen", cierra_mientras_corre)
+    res = consola_service.ejecutar_comando_consola(db, 1, "op1", OBJ, f"echo tarde {OBJ}")
+    db.commit()
+    assert res.status == "caso_cerrado" and open(res.ruta_evidencia).read() == f"tarde {OBJ}\n"
+    caso = db.get(Caso, 1)
+    db.refresh(caso)
+    assert db.query(EventoAuditoria).order_by(EventoAuditoria.secuencia.desc()).first().tipo_evento == \
+        TipoEvento.CASO_CERRADO_MANUAL
+    assert caso_service.recalcular_hash_final(db, caso) == caso.hash_reporte_final
+
+
+def test_consola_abierta_deja_marca_y_la_borra_al_salir(monkeypatch):
+    monkeypatch.setattr(consola_service, "_es_consola_viva", lambda pid: pid == os.getpid())
+    assert not consola_service.consola_abierta(7)
+    with consola_service.consola_en_uso(7):
+        assert consola_service.consola_abierta(7) and not consola_service.consola_abierta(8)
+    assert not consola_service.consola_abierta(7)
+
+
+def test_marca_de_una_consola_que_ya_no_existe_se_ignora_y_se_borra():
+    os.makedirs(consola_service._carpeta_marcas(), exist_ok=True)
+    marca = os.path.join(consola_service._carpeta_marcas(), "caso_7_999999999.abierta")
+    open(marca, "w").close()
+    assert not consola_service.consola_abierta(7) and not os.path.exists(marca)

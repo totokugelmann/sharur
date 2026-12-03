@@ -27,7 +27,7 @@ from app.models.caso import Caso, EstadoCaso
 from app.models.hallazgo import ConfianzaHallazgo, Hallazgo
 from app.models.dispositivo import Dispositivo
 from app.models.usuario import CasoOperador, Usuario
-from app.services import auditoria_service
+from app.services import auditoria_service, evidencia_service
 
 try:
     from app.core.config import get_settings
@@ -186,6 +186,19 @@ def _tabla_redes(eventos: list[EventoAuditoria]) -> str:
             "<th>Puerta de enlace</th><th>Operador</th></tr>" + "".join(filas) + "</table>")
 
 
+def _tabla_archivos(archivos: list) -> str:
+    if not archivos:
+        return "<p>No hay salidas de herramientas ni de la consola registradas.</p>"
+    filas = "".join(
+        f"<tr><td>{a.secuencia:04d}</td><td><code>{_e(a.nombre)}</code></td><td><code>{_e(a.hash_registrado)}</code></td>"
+        f"<td>{_e(a.estado)}{(' — ' + _e(a.detalle)) if a.detalle else ''}</td></tr>" for a in archivos)
+    return ("<p><em>Salida de cada herramienta y de cada comando de la consola, guardada en "
+            "evidence_storage/caso_N/. El SHA-256 de cada archivo está en el evento indicado de la cadena (y por ella "
+            "en el hash final); se comprueba con sha256sum. Estado al generar este informe.</em></p>"
+            "<table><thead><tr><th>Evento</th><th>Archivo</th><th>SHA-256</th><th>Estado</th></tr></thead>"
+            "<tbody>" + filas + "</tbody></table>")
+
+
 def construir_html(db: Session, caso: Caso) -> str:
     # 1. Obtener datos relacionales
     orden = caso.ordenes[0] if caso.ordenes else None
@@ -289,6 +302,9 @@ def construir_html(db: Session, caso: Caso) -> str:
 <p>Integridad de la cadena:
  <span class="{'integra' if verif['integra'] else 'rota'}">{_e(verif['detalle'])}</span></p>
 {_tabla_auditoria(eventos)}
+
+<h2>6. Archivos de evidencia</h2>
+{_tabla_archivos(evidencia_service.verificar_archivos(db, caso.id))}
 
 </body></html>"""
 

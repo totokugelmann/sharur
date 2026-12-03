@@ -361,6 +361,47 @@ def test_la_salida_de_arp_scan_y_nmap_queda_como_evidencia(entorno):
         assert f"caso_{caso_id}" in detalle["ruta_evidencia"]
 
 
+def test_verificacion_de_los_archivos_de_evidencia(entorno):
+    import json
+    import os
+    from app.services import evidencia_service
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    _detectar(c, caso_id)
+    # Un evento de la versión anterior: la consola guardaba un encabezado y el hash era sólo de la salida.
+    viejo = os.path.join(evidencia_service.carpeta_del_caso(caso_id), "consola_echo_20261201_100000.txt")
+    with open(viejo, "w", encoding="utf-8") as fh:
+        fh.write("=== REGISTRO DE CONSOLA SHARUR ===\nComando: echo\n" + "=" * 40 + "\n\n"
+                 "--- SALIDA UNIFICADA (STDOUT/STDERR) ---\n" + "hola\n" + "\n")
+    db = entorno.db()
+    from app.core.security import sha256_of_text
+    auditoria_service.registrar_evento(db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_AUTORIZADA,
+                                       descripcion="Consola: 'echo' ejecutado (status=ok).", actor_username="op1",
+                                       detalle={"binario": "echo", "status": "ok", "evidencia_hash": sha256_of_text("hola\n"),
+                                                "ruta_evidencia": viejo})
+    auditoria_service.registrar_evento(db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_AUTORIZADA,
+                                       descripcion="Herramienta 'nmap' ejecutada (status=ok).", actor_username="op1",
+                                       detalle={"tool": "nmap", "status": "ok", "evidencia_hash": "a" * 64})
+    db.commit()
+    estados = [a.estado for a in evidencia_service.verificar_archivos(db, caso_id)]
+    assert estados == [evidencia_service.INTEGRO] * 3 + [evidencia_service.NO_SE_GUARDABA]
+
+    arp, nmap = [json.loads(e.detalle_json)["ruta_evidencia"] for e in eventos(entorno, caso_id, TipoEvento.ACCION_AUTORIZADA)
+                 if "Herramienta" in e.descripcion and "ruta_evidencia" in e.detalle_json]
+    with open(arp, "a", encoding="utf-8") as fh:
+        fh.write("192.168.1.99\taa:bb:cc:dd:ee:ff\tagregado a mano\n")
+    os.remove(nmap)
+    estados = [a.estado for a in evidencia_service.verificar_archivos(db, caso_id)]
+    db.close()
+    assert estados[:2] == [evidencia_service.ALTERADO, evidencia_service.FALTA]
+    r = ingresar(entorno, "secre").get(f"/casos/{caso_id}/verificacion")
+    assert "2 con problemas" in r.text and "alterado" in r.text and "falta el archivo" in r.text
+    db = entorno.db()
+    informe = reporte_service.construir_html(db, db.get(Caso, caso_id))
+    db.close()
+    assert "6. Archivos de evidencia" in informe and os.path.basename(arp) in informe and "alterado" in informe
+
+
 def test_detectar_rechaza_tunel_y_orden_vencida(entorno):
     caso_id = crear_caso(entorno)
     c = ingresar(entorno, "op1")

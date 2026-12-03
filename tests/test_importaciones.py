@@ -16,7 +16,6 @@ MODULOS = [
     "app.services.analisis_ia_service",
     "app.services.cve_search_service",
     "app.services.llm_service",
-    "app.services.riesgo_service",
     "app.services.reporte_service",
     "app.services.tools_service",
     "app.services.consola_service",

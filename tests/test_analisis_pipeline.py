@@ -139,16 +139,14 @@ def _cves(mapa):
 
 
 def test_severidad_de_un_cve_confirmado_sale_del_cvss(monkeypatch, entorno):
-    """Un CVE de CVSS 9.8 es CRITICA (antes quedaba INFORMATIVA y el riesgo, BAJO)."""
+    """Un CVE de CVSS 9.8 es CRITICA (antes quedaba INFORMATIVA)."""
     from app.models.hallazgo import SeveridadHallazgo
-    from app.services.riesgo_service import nivel_riesgo_global
     guardados, tool = entorno
     monkeypatch.setattr(svc, "buscar_cves_por_producto", _cves(
         {"vsftpd": [CveEncontrado("CVE-2011-2523", "backdoor", 9.8, "CRITICAL")]}))
     monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([], False))
     res = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
     assert res[0].severidad == SeveridadHallazgo.CRITICA
-    assert nivel_riesgo_global(res).value == "critico"
 
 
 @pytest.mark.parametrize("score,etiqueta,esperada", [

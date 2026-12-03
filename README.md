@@ -21,7 +21,7 @@ Sharur crea un caso judicial, firma cada evento en una cadena de auditoría con 
 Sobre ese núcleo, la v2.0 activa los módulos de trabajo pericial que en el v1 estaban sólo previstos:
 
 - **Detección de hosts en red local** — descubrimiento con `nmap`, `arp-scan` y `netdiscover`, con perfiles de barrido (básico, rápido, profundo, sigiloso) y una opción de *enriquecimiento* que envía la evidencia al modelo de IA para inventariar dispositivos por MAC y puertos.
-- **Objetivos (escaneo profundo + análisis IA)** — escaneo de puertos y servicios sobre un objetivo autorizado y análisis automático *evidence-first*: el modelo local propone hallazgos, se contrastan contra la NVD por producto/versión (CPE) y se clasifican por confianza (confirmada / probable / descartada) y severidad, calculando un nivel de riesgo global del caso de forma determinista (no lo decide el LLM).
+- **Objetivos (escaneo profundo + análisis IA)** — escaneo de puertos y servicios sobre un objetivo autorizado y análisis automático *evidence-first*: el modelo local propone hallazgos, se contrastan contra la NVD por producto/versión (CPE) y se clasifican por confianza (confirmada / probable / descartada) y por severidad, que sale del CVSS de la NVD. No se calcula un nivel de riesgo global: Sharur releva evidencia, no hace una auditoría de seguridad.
 - **Consola libre auditada** — ejecución interactiva de comandos con lista negra de binarios destructivos y de patrones de inyección, validación estricta del objetivo (bloquea ataques a terceros fuera del target) y registro de cada línea en la auditoría, autorizada o no.
 - **Informe del caso** — exportación a HTML (o PDF si hay motor instalado), con su propio hash SHA-256.
 

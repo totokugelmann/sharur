@@ -23,7 +23,6 @@ from app.models.hallazgo import ConfianzaHallazgo, Hallazgo
 from app.models.dispositivo import Dispositivo, EstadoDispositivo
 from app.models.usuario import CasoOperador, Usuario
 from app.services import auditoria_service
-from app.services.riesgo_service import nivel_riesgo_global
 
 try:
     from app.core.config import get_settings
@@ -163,7 +162,6 @@ def construir_html(db: Session, caso: Caso) -> str:
     )
     
     verif = auditoria_service.verificar_cadena(db, caso.id)
-    nivel = nivel_riesgo_global(hallazgos_todos)
     
     # 3. Armar HTML
     html_orden = ""
@@ -190,7 +188,6 @@ def construir_html(db: Session, caso: Caso) -> str:
  th, td {{ border: 1px solid #aaa; padding: .5rem; text-align: left; vertical-align: top; }}
  th {{ background: #eee; }}
  code {{ font-size: .75rem; word-break: break-all; background: #f9f9f9; padding: 2px; }}
- .riesgo {{ display: inline-block; padding: .4rem 1rem; border-radius: .3rem; font-weight: bold; }}
  .critica {{ background:#b00020; color:#fff; }} .alta {{ background:#e65100; color:#fff; }}
  .media {{ background:#f9a825; }} .baja {{ background:#2e7d32; color:#fff; }}
  .informativa {{ background:#607d8b; color:#fff; }}
@@ -208,25 +205,21 @@ def construir_html(db: Session, caso: Caso) -> str:
 <h2>1. Orden Judicial (Art. 285)</h2>
 {html_orden}
 
-<h2>2. Nivel de Riesgo Global</h2>
-<p><span class="riesgo {nivel.value}">{_e(nivel.value.upper())}</span></p>
-<p>Basado en {len(evidencia_dura)} hallazgo(s) validado(s) por el NIST (NVD).</p>
-
-<h2>3. Triage de la Red Local</h2>
+<h2>2. Triage de la Red Local</h2>
 <p><strong>Red de trabajo</strong> (interfaz elegida por el operador para la detección):</p>
 {_tabla_redes(eventos)}
 {_tabla_triage(dispositivos)}
 
-<h2>4. Evidencia Confirmada (Validada por NVD)</h2>
+<h2>3. Evidencia Confirmada (Validada por NVD)</h2>
 {_tabla_hallazgos(evidencia_dura)}
 
 <div class="anexo">
-<h2>5. Anexo: Sugerencias Orientativas de la IA</h2>
+<h2>4. Anexo: Sugerencias Orientativas de la IA</h2>
 <p><em>Las siguientes observaciones fueron generadas por el modelo de lenguaje local (LLM). No cuentan con validación en la base de datos oficial del NVD y se presentan a modo de orientación para el perito, no como evidencia concluyente.</em></p>
 {_tabla_hallazgos(sugerencias_ia)}
 </div>
 
-<h2>6. Cadena de Auditoría ({verif['total_eventos']} eventos)</h2>
+<h2>5. Cadena de Auditoría ({verif['total_eventos']} eventos)</h2>
 <p>Integridad de la cadena:
  <span class="{'integra' if verif['integra'] else 'rota'}">{_e(verif['detalle'])}</span></p>
 {_tabla_auditoria(eventos)}

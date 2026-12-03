@@ -49,6 +49,7 @@ def test_exporta_html_con_hash_y_lo_audita(db):
     html = open(res["ruta"], encoding="utf-8").read()
     assert "CRITICA" in html and "CVE-2011-2523" in html      # severidad del hallazgo, desde el CVSS
     assert "Nivel de Riesgo" not in html                     # no se hace una auditoria de seguridad
+    assert f"Informe de procedimiento — Caso #{caso.id}" in html and "Pericial" not in html
 
     from app.models.auditoria import EventoAuditoria, TipoEvento
     ev = db.query(EventoAuditoria).filter(
@@ -79,3 +80,17 @@ def test_export_sigue_funcionando_si_falla_la_auditoria(db, monkeypatch):
     # La sesion quedo utilizable (no envenenada): una consulta normal funciona.
     from app.models.caso import Caso
     assert db.query(Caso).count() == 1
+
+
+def test_fechas_en_hora_local_y_hash_final_solo_cerrado(db):
+    from datetime import datetime, timezone
+    caso = _caso(db)
+    caso.creado_en = datetime(2026, 12, 3, 21, 15, 2, 123456, tzinfo=timezone.utc)
+    db.commit()
+    html = reporte_service.construir_html(db, caso)
+    assert "03/12/2026 18:15:02" in html and "123456" not in html          # UTC-3, sin microsegundos
+    assert "Informe parcial" in html and "Hash final del caso" not in html
+    caso_service.cerrar_caso(db, caso, "Fin del procedimiento", "op")
+    db.commit()
+    html = reporte_service.construir_html(db, caso)
+    assert "Hash final del caso" in html and caso.hash_reporte_final in html and "Informe parcial" not in html

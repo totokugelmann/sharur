@@ -9,10 +9,10 @@ pasado rompe la cadena de hashes de todos los eventos
 posteriores, haciendo la alteracion detectable -- propiedad
 central para que el registro sea defendible como prueba.
 
-Este modelo registra TODO: acciones exitosas, acciones
-rechazadas por el gating, cambios de alcance, cese, notificacion,
-cierre. Ver services/auditoria_service.py para la logica de
-encadenado y verificacion.
+Este modelo registra TODO: alta del caso y la orden, red de trabajo,
+triage, acciones autorizadas y rechazadas (gating y consola),
+hallazgos, informes y cierre. Ver services/auditoria_service.py para
+la logica de encadenado y verificacion.
 """
 
 import enum
@@ -25,6 +25,9 @@ from app.models.base import Base
 
 
 class TipoEvento(str, enum.Enum):
+    # HALLAZGO_CASUAL_*, CESE_EJECUTADO, NOTIFICACION_GENERADA, SESION_CORTADA y
+    # CASO_CERRADO_AUTOMATICO no se usan: quedan porque PostgreSQL no permite
+    # quitar valores de un enum y las bases existentes los tienen.
     CASO_CREADO = "caso_creado"
     ORDEN_CARGADA = "orden_cargada"
     DISPOSITIVO_AGREGADO = "dispositivo_agregado"
@@ -43,6 +46,8 @@ class TipoEvento(str, enum.Enum):
     INFORME_EXPORTADO = "informe_exportado"
     TRIAGE_DECISION = "triage_decision"
     RED_DE_TRABAJO = "red_de_trabajo"
+    DISPOSITIVO_CAMBIO_MAC = "dispositivo_cambio_mac"
+    NVD_NO_DISPONIBLE = "nvd_no_disponible"
 
 
 class EventoAuditoria(Base):

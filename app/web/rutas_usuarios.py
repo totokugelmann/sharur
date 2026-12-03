@@ -4,8 +4,8 @@ import re
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.models.caso import Caso, EstadoCaso
-from app.models.usuario import CasoOperador, RolUsuario, Usuario
+from app.core.security import CLAVE_MAXIMA_BYTES, clave_demasiado_larga
+from app.models.usuario import RolUsuario, Usuario
 from app.services import usuario_service
 from app.web import seguridad
 from app.web.aplicacion import ir, mostrar
@@ -48,6 +48,9 @@ def crear(request: Request, formulario=Depends(leer_formulario),
         errores.append(f"Ya existe el usuario '{nombre}' (activo o dado de baja). Elegí otro nombre.")
     if len(clave) < CLAVE_MINIMA:
         errores.append(f"La contraseña tiene que tener al menos {CLAVE_MINIMA} caracteres.")
+    elif clave_demasiado_larga(clave):
+        errores.append(f"La contraseña puede tener hasta {CLAVE_MAXIMA_BYTES} bytes "
+                       f"({CLAVE_MAXIMA_BYTES} caracteres sin acentos; cada letra acentuada cuenta doble).")
     elif clave != repetida:
         errores.append("Las dos contraseñas no coinciden.")
     if rol is None:
@@ -70,15 +73,14 @@ def dar_de_baja(usuario_id: int, request: Request, formulario=Depends(leer_formu
     if usuario.id == admin.id:
         seguridad.avisar(request, "No podés darte de baja a vos mismo.", "error")
         return ir("/usuarios")
+    abiertos = usuario_service.casos_abiertos(db, usuario.id) if usuario.rol == RolUsuario.OPERADOR else []
+    if abiertos:
+        seguridad.avisar(request, f"No se puede dar de baja a '{usuario.username}': tiene casos abiertos "
+                                  f"({', '.join(abiertos)}). La asignación no se cambia y sólo ese operador puede "
+                                  "cerrarlos: primero tiene que cerrarlos.", "error")
+        return ir("/usuarios")
     if not usuario_service.desactivar_usuario(db, usuario.username):
         seguridad.avisar(request, f"No se puede dar de baja a '{usuario.username}'.", "error")
         return ir("/usuarios")
-
-    abiertos = (db.query(Caso.numero_causa).join(CasoOperador, CasoOperador.caso_id == Caso.id)
-                .filter(CasoOperador.usuario_id == usuario.id, Caso.estado == EstadoCaso.ABIERTO).all())
-    texto = f"Usuario '{usuario.username}' dado de baja."
-    if abiertos:
-        texto += (" Tenía casos abiertos asignados que ya no se podrán operar (la asignación no se cambia): "
-                  + ", ".join(e for (e,) in abiertos) + ".")
-    seguridad.avisar(request, texto, "info" if abiertos else "ok")
+    seguridad.avisar(request, f"Usuario '{usuario.username}' dado de baja.")
     return ir("/usuarios")

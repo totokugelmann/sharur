@@ -6,6 +6,9 @@
   {% if trabajo %}
     <div class="aviso aviso-error">Hay un trabajo en curso ({{ trabajo.titulo }}): esperá a que termine.</div>
   {% endif %}
+  {% if consola %}
+    <div class="aviso aviso-error">Hay una consola libre abierta en este caso: terminala con <code>salir</code> antes de cerrarlo.</div>
+  {% endif %}
   <p>Al cerrar, el caso se sella con su hash final y ya no se puede operar ni agregar eventos.
      Se genera el informe.</p>
   {% if error %}<div class="aviso aviso-error" role="alert">{{ error }}</div>{% endif %}
@@ -16,7 +19,7 @@
     </label>
     <div class="acciones">
       <a class="boton" href="/casos/{{ caso.id }}">Cancelar</a>
-      <button type="submit" class="peligro" {% if trabajo %}disabled{% endif %}>Cerrar y sellar el caso</button>
+      <button type="submit" class="peligro" {% if trabajo or consola %}disabled{% endif %}>Cerrar y sellar el caso</button>
     </div>
   </form>
 </section>

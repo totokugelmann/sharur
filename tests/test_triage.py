@@ -186,3 +186,54 @@ def test_el_gating_respeta_el_triage(entorno):
     assert gating_service.evaluar_gating(db, caso.id, op, "192.168.1.36")[0] is False   # descartado
     assert gating_service.evaluar_gating(db, caso.id, op, "192.168.1.31")[0] is False   # pendiente
     assert gating_service.evaluar_gating(db, caso.id, op, "10.9.9.9")[0] is False       # no detectado
+
+
+# ── La IP de un objetivo con otra MAC ───────────────────────────────
+@pytest.mark.parametrize("guardada,vista,esperado", [
+    ("aa:bb:cc:00:00:01", "AA-BB-CC-00-00-01", False), ("aa:bb:cc:00:00:01", "aa:bb:cc:00:00:02", True),
+    ("aa:bb:cc:00:00:01", None, False), (None, "aa:bb:cc:00:00:02", False),
+])
+def test_mac_distinta(guardada, vista, esperado):
+    assert t.mac_distinta(guardada, vista) is esperado
+
+
+def test_mac_en_la_salida_de_nmap():
+    salida = "Nmap scan report for 192.168.1.2\nHost is up.\nMAC Address: 52:74:45:AA:00:02 (Unknown)\n"
+    assert t.mac_en_salida_nmap(salida) == "52:74:45:aa:00:02"
+    assert t.mac_en_salida_nmap("Nmap scan report for 192.168.1.2\n") is None
+
+
+def test_ip_que_aparece_con_otra_mac_vuelve_a_pendiente(entorno):
+    db, caso, orden, op, clasificados = entorno
+    disp = {d.identificador: d for d in t.registrar_inventario(db, caso.id, orden.id, "op", clasificados)}
+    t.registrar_decision(db, caso.id, disp["192.168.1.2"], True, None, "op")
+    t.registrar_decision(db, caso.id, disp["192.168.1.36"], False, t.MOTIVOS_DESCARTE[1], "op")
+    db.commit()
+    mac_vieja = disp["192.168.1.2"].mac
+
+    # Nueva detección: la .2 ahora es otro equipo; la .36 es el mismo.
+    otro = EquipoDetectado("192.168.1.2", "AA:BB:CC:00:00:99", "Otro fabricante")
+    mismo = next(e for e, _ in clasificados if e.ip == "192.168.1.36")
+    pendientes = t.registrar_inventario(db, caso.id, orden.id, "op",
+                                        [(otro, t.clasificar(otro, [], None)), (mismo, t.clasificar(mismo, [], None))])
+    db.commit()
+    assert [d.identificador for d in pendientes] == ["192.168.1.2"]
+    d = disp["192.168.1.2"]
+    assert d.estado == EstadoDispositivo.PENDIENTE and d.mac == "aa:bb:cc:00:00:99" and d.motivo_descarte is None
+    assert disp["192.168.1.36"].estado == EstadoDispositivo.DESCARTADO
+    cambio, = _eventos(db, caso.id, TipoEvento.DISPOSITIVO_CAMBIO_MAC)
+    assert cambio.dispositivo_id == d.id and mac_vieja in cambio.descripcion and "OBJETIVO" in cambio.descripcion
+    autorizado, motivo = gating_service.evaluar_gating(db, caso.id, op, "192.168.1.2")
+    assert not autorizado and "PENDIENTE" in motivo
+    assert auditoria_service.verificar_cadena(db, caso.id)["integra"]
+
+
+def test_el_gating_solo_autoriza_al_operador(entorno):
+    db, caso, orden, op, clasificados = entorno
+    disp = {d.identificador: d for d in t.registrar_inventario(db, caso.id, orden.id, "op", clasificados)}
+    t.registrar_decision(db, caso.id, disp["192.168.1.2"], True, None, "op")
+    secre = Usuario(username="secre", password_hash="x", rol=RolUsuario.SECRETARIO)
+    db.add(secre)
+    db.commit()
+    assert gating_service.evaluar_gating(db, caso.id, secre, "192.168.1.2") == \
+        (False, "Sólo el operador asignado puede operar el caso.")

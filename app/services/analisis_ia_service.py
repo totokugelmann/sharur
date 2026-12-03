@@ -4,11 +4,15 @@ Sharur SAIC - app/services/analisis_ia_service.py
 Analisis de la salida de nmap en dos vias:
   1. Determinista: por cada puerto con producto y version se buscan en la NVD
      los CVE que lo afectan (regla CPE + rango de versiones). Resultado
-     CONFIRMADA; la severidad sale del CVSS oficial.
-  2. Modelo local: propone hallazgos adicionales (configuraciones inseguras)
-     con cita textual. Sin cita valida -> DESCARTADA; con cita -> PROBABLE,
-     salvo que el CVE que proponga exista en la NVD.
-Ningun CVE queda guardado en un hallazgo sin verificacion en la NVD.
+     CONFIRMADA; la severidad sale del CVSS oficial. Es la unica via que
+     produce evidencia (seccion "Evidencia confirmada" del informe).
+  2. Modelo local: propone sugerencias (configuraciones inseguras) con cita
+     textual. Sin cita valida -> DESCARTADA; con cita -> PROBABLE. Nunca
+     pasan a CONFIRMADA: van al anexo del informe como orientacion. Si el
+     modelo nombra un CVE, se guarda solo si existe en la NVD, con la
+     aclaracion de que no se verifico que afecte a esa version.
+Ningun CVE queda guardado en un hallazgo sin verificar que exista en la NVD.
+Repetir el analisis de un equipo no duplica los hallazgos ya guardados.
 """
 
 import re
@@ -82,6 +86,13 @@ def _puerto_de_cita(cita: str) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
+def _ya_guardado(db, caso_id, dispositivo_id, **campos) -> bool:
+    """¿Este equipo ya tiene ese hallazgo de un analisis anterior? (reintentar no duplica)."""
+    if not db:
+        return False
+    return db.query(Hallazgo.id).filter_by(caso_id=caso_id, dispositivo_id=dispositivo_id, **campos).first() is not None
+
+
 def _registrar_hallazgo(db, *, cve_id, titulo, cita, descripcion, confianza, nvd_verificado, severidad):
     hallazgo = Hallazgo(
         cve_id=cve_id, titulo=titulo, cita_evidencia=cita,
@@ -138,7 +149,7 @@ def analizar_evidencia(
             if busqueda.estado == ESTADO_NO_DISPONIBLE:
                 print(f"\n[!] Advertencia: NVD no respondio para {p.producto} {p.version}.")
                 auditoria_service.registrar_evento(
-                    db, caso_id=caso_id, tipo_evento=TipoEvento.HALLAZGO_IA_PROPUESTO,
+                    db, caso_id=caso_id, tipo_evento=TipoEvento.NVD_NO_DISPONIBLE,
                     descripcion=f"NVD no disponible para {p.producto} {p.version}: verificacion incompleta.",
                     actor_username=username, dispositivo_id=dispositivo_id,
                     detalle={"puerto": p.puerto, "error": busqueda.error},
@@ -153,6 +164,9 @@ def analizar_evidencia(
                     continue  # el mismo CVE en otro puerto (ej. Samba en 139 y 445)
                 cves_registrados.add(cve.cve_id)
                 puertos_confirmados.add(p.puerto)
+                if _ya_guardado(db, caso_id, dispositivo_id, cve_id=cve.cve_id,
+                                confianza=ConfianzaHallazgo.CONFIRMADA):
+                    continue  # confirmado en un analisis anterior de este equipo
 
                 cpe_info = f"\n[CPE] coincidencia CPE: {cve.cpe_coincidente}" if getattr(cve, "cpe_coincidente", None) else ""
                 h = _registrar_hallazgo(
@@ -190,8 +204,9 @@ def analizar_evidencia(
 
     evidence_blob = build_evidence_blob(herramienta, "\n".join(lineas_relevantes))
     auditoria_service.registrar_evento(
-        db, caso_id=caso_id, tipo_evento=TipoEvento.HALLAZGO_IA_PROPUESTO,
-        descripcion=f"Evidencia de '{herramienta}' enviada al modelo para analisis.",
+        db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_AUTORIZADA,
+        descripcion=(f"Evidencia de '{herramienta}' enviada al modelo local: sus sugerencias van al anexo, "
+                     "no son evidencia."),
         actor_username=username, dispositivo_id=dispositivo_id,
         detalle={"herramienta": herramienta, "evidencia_hash": resultado_tool.evidence_hash},
     )
@@ -217,45 +232,48 @@ def analizar_evidencia(
             continue
 
         titulo = propuesta.get("titulo", "Hallazgo sin titulo")
+        if _ya_guardado(db, caso_id, dispositivo_id, titulo=titulo, cita_evidencia=cita):
+            continue  # la misma sugerencia de un analisis anterior de este equipo
         descripcion = propuesta.get("descripcion", "")
         severidad = _normalizar_severidad(propuesta.get("severidad_sugerida"))
-        nvd_verificado, nvd_score = False, None
+        cve_guardado, nota_nvd = None, ""
 
         if not find_quote_source(cita, texto_para_ia):
             confianza = ConfianzaHallazgo.DESCARTADA
         else:
+            # Es una sugerencia del modelo: queda PROBABLE (anexo) aunque el CVE exista.
             confianza = ConfianzaHallazgo.PROBABLE
             if cve_propuesto and is_cve(cve_propuesto):
                 v = verificar_cve_en_nvd(cve_propuesto)
                 if v.existe:
-                    nvd_verificado, nvd_score = True, v.cvss_score
-                    confianza = ConfianzaHallazgo.CONFIRMADA
-                    severidad = severidad_desde_nvd(v.cvss_score, v.severidad_nvd, severidad)
+                    cve_guardado = cve_propuesto
                     cves_registrados.add(cve_propuesto)
+                    cvss = f" (CVSS {v.cvss_score})" if v.cvss_score is not None else ""
+                    nota_nvd = (f"\n\n[NVD] {cve_propuesto} existe en la NVD{cvss}, pero no se verificó que afecte "
+                                "a esta versión: es una sugerencia del modelo, no evidencia.")
                     if v.descripcion:
-                        descripcion = f"{descripcion}\n\n[NVD] {v.descripcion}"
+                        nota_nvd += f" Descripción en la NVD: {v.descripcion}"
                 elif v.estado == ESTADO_NO_DISPONIBLE:
                     nvd_caida = True
-                    descripcion = f"{descripcion}\n\n[NVD no disponible: CVE sin verificar]"
+                    nota_nvd = "\n\n[NVD no disponible: CVE sin verificar]"
 
-        if not nvd_verificado:
-            descripcion = limpiar_cves_no_verificados(descripcion, set())
+        descripcion = limpiar_cves_no_verificados(descripcion, {cve_guardado} if cve_guardado else set()) + nota_nvd
 
         h = _registrar_hallazgo(
-            db, cve_id=cve_propuesto if nvd_verificado else None,
+            db, cve_id=cve_guardado,
             titulo=titulo, cita=cita, descripcion=descripcion, confianza=confianza,
-            nvd_verificado=nvd_verificado, severidad=severidad,
+            nvd_verificado=False, severidad=severidad,
         )
-        _completar(db, h, nvd_score=nvd_score, **comunes)
+        _completar(db, h, nvd_score=None, **comunes)
         hallazgos_persistidos.append(h)
 
         auditoria_service.registrar_evento(
             db, caso_id=caso_id,
-            tipo_evento=TipoEvento.HALLAZGO_VALIDADO if confianza != ConfianzaHallazgo.DESCARTADA else TipoEvento.HALLAZGO_DESCARTADO,
-            descripcion=f"Hallazgo '{titulo}' -> confianza={confianza.value}.",
+            tipo_evento=TipoEvento.HALLAZGO_IA_PROPUESTO if confianza != ConfianzaHallazgo.DESCARTADA else TipoEvento.HALLAZGO_DESCARTADO,
+            descripcion=f"Sugerencia del modelo '{titulo}' -> confianza={confianza.value} (anexo, no es evidencia).",
             actor_username=username, dispositivo_id=dispositivo_id,
-            detalle={"cve_propuesto": cve_propuesto, "confianza": confianza.value,
-                     "nvd_verificado": nvd_verificado, "cita_evidencia": cita},
+            detalle={"cve_propuesto": cve_propuesto, "cve_existe_en_nvd": cve_guardado is not None,
+                     "confianza": confianza.value, "cita_evidencia": cita},
         )
 
     if nvd_caida:

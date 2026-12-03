@@ -16,8 +16,8 @@ from app.models.base import Base
 from app.models.caso import Caso, EstadoCaso
 from app.models.dispositivo import Dispositivo
 from app.models.usuario import RolUsuario, Usuario
-from app.services import (analisis_ia_service, auditoria_service, orden_service, red_service, reporte_service,
-                          tools_service)
+from app.services import (analisis_ia_service, auditoria_service, caso_service, orden_service, red_service,
+                          reporte_service, tools_service)
 from app.services.tools_service import ToolResult
 from app.web import rutas_sesion, terminal
 from app.web.aplicacion import crear_app
@@ -206,16 +206,37 @@ def test_admin_crea_usuarios_con_validaciones(entorno):
     assert "Usuario &#39;op3&#39; creado" in r.text or "Usuario 'op3' creado" in r.text
 
 
-def test_baja_corta_la_sesion_y_avisa_casos_abiertos(entorno):
-    crear_caso(entorno)
+def test_operador_con_casos_abiertos_no_se_da_de_baja(entorno):
+    """Sólo él puede cerrarlos: dado de baja, quedarían abiertos para siempre, sin hash final."""
+    caso_id = crear_caso(entorno)
     operador = ingresar(entorno, "op1")
     assert operador.get("/casos").status_code == 200
     admin = ingresar(entorno, "admin")
     r = admin.post("/usuarios/3/baja", data={"csrf": csrf(admin, "/usuarios")})
-    assert "dado de baja" in r.text and "EXP-W1" in r.text
+    assert "No se puede dar de baja" in r.text and "EXP-W1" in r.text
+    assert operador.get("/casos").status_code == 200
+
+    operador.post(f"/casos/{caso_id}/cerrar", data={"csrf": csrf(operador, f"/casos/{caso_id}"),
+                                                     "motivo": "Fin del procedimiento"})
+    r = admin.post("/usuarios/3/baja", data={"csrf": csrf(admin, "/usuarios")})
+    assert "dado de baja" in r.text and "No se puede" not in r.text
     assert operador.get("/casos", follow_redirects=False).headers["location"].startswith("/ingresar")
     r = admin.post("/usuarios/1/baja", data={"csrf": csrf(admin, "/usuarios")})
     assert "No podés darte de baja" in r.text
+
+
+def test_clave_de_mas_de_72_bytes_se_rechaza_sin_error(entorno):
+    c = ingresar(entorno, "admin")
+    clave = "contraseña-muy-larga-" * 4
+    r = c.post("/usuarios", data={"csrf": csrf(c, "/usuarios"), "nombre": "nuevo", "clave": clave, "clave2": clave,
+                                  "rol": "operador"})
+    assert r.status_code == 400 and "hasta 72 bytes" in r.text
+
+
+def test_el_nombre_de_usuario_no_distingue_mayusculas(entorno):
+    c = entorno.cliente()
+    r = c.post("/ingresar", data={"csrf": csrf(c), "usuario": " OP1 ", "clave": CLAVE}, follow_redirects=False)
+    assert r.status_code == 303
 
 
 # ── Alta de caso ────────────────────────────────────────────────────
@@ -324,6 +345,22 @@ def test_triage_completo_desde_la_web(entorno):
     assert "<td>eth0</td><td>192.168.1.31/24</td><td>192.168.1.0/24</td><td>192.168.1.1</td>" in informe
 
 
+def test_la_salida_de_arp_scan_y_nmap_queda_como_evidencia(entorno):
+    import hashlib
+    import json
+    caso_id = crear_caso(entorno)
+    _detectar(ingresar(entorno, "op1"), caso_id)
+    herramientas = [e for e in eventos(entorno, caso_id, TipoEvento.ACCION_AUTORIZADA) if "Herramienta" in e.descripcion]
+    assert len(herramientas) == 2
+    for evento, salida in zip(herramientas, (ARP, NMAP_RED)):
+        detalle = json.loads(evento.detalle_json)
+        with open(detalle["ruta_evidencia"], "rb") as fh:
+            contenido = fh.read()
+        assert contenido == (salida + "\n").encode()                       # salida + "\n" + errores (vacío)
+        assert hashlib.sha256(contenido).hexdigest() == detalle["evidencia_hash"]
+        assert f"caso_{caso_id}" in detalle["ruta_evidencia"]
+
+
 def test_detectar_rechaza_tunel_y_orden_vencida(entorno):
     caso_id = crear_caso(entorno)
     c = ingresar(entorno, "op1")
@@ -382,6 +419,38 @@ def test_si_falla_el_analisis_el_escaneo_se_muestra_igual(entorno, monkeypatch):
     escaneos = [e for e in eventos(entorno, caso_id, TipoEvento.ACCION_AUTORIZADA) if "Herramienta 'nmap'" in e.descripcion
                 and e.dispositivo_id == ids["192.168.1.2"]]
     assert len(escaneos) == 1
+
+
+def test_sin_la_red_de_trabajo_no_se_escanea(entorno, monkeypatch):
+    caso_id = crear_caso(entorno)
+    c, ids = _triage_hecho(entorno, caso_id)
+    entorno.comandos.clear()
+    url = f"/casos/{caso_id}/objetivos/{ids['192.168.1.2']}/analizar"
+    monkeypatch.setattr(red_service, "interfaces", lambda: [TUN0])              # se desconectó eth0
+    r = c.post(url, data={"csrf": csrf(c, f"/casos/{caso_id}/objetivos")})
+    assert "La red de trabajo (eth0) no está conectada" in r.text and entorno.comandos == []
+    otra_red = red_service.Interfaz(**{**ETH0.a_dict(), "ip": "10.0.0.5", "red": "10.0.0.0/24", "a_escanear": "10.0.0.0/24"})
+    monkeypatch.setattr(red_service, "interfaces", lambda: [otra_red])          # eth0 está, pero en otra red
+    r = c.post(url, data={"csrf": csrf(c, f"/casos/{caso_id}/objetivos")})
+    assert "no está en la red que tiene ahora eth0" in r.text and entorno.comandos == []
+    assert not [e for e in eventos(entorno, caso_id, TipoEvento.ACCION_AUTORIZADA) if "Gating APROBADO" in e.descripcion]
+
+
+def test_si_el_escaneo_ve_otra_mac_no_se_analiza_y_vuelve_a_pendiente(entorno, monkeypatch):
+    caso_id = crear_caso(entorno)
+    c, ids = _triage_hecho(entorno, caso_id)
+    otra_mac = NMAP_OBJ.replace("PORT", "MAC Address: AA:BB:CC:00:00:99 (Otro)\nPORT")
+    real = tools_service._run_tool
+    monkeypatch.setattr(tools_service, "_run_tool", lambda command, tool_name, timeout=120: ToolResult(
+        **{**real(command, tool_name, timeout).__dict__, "output": otra_mac}))
+    llamadas = []
+    monkeypatch.setattr(analisis_ia_service, "analizar_evidencia", lambda *a, **k: llamadas.append(a) or [])
+    r = c.post(f"/casos/{caso_id}/objetivos/{ids['192.168.1.2']}/analizar", data={"csrf": csrf(c, f"/casos/{caso_id}/objetivos")})
+    assert "respondió con otra MAC" in r.text and llamadas == []
+    db = entorno.db()
+    assert db.get(Dispositivo, ids["192.168.1.2"]).estado.value == "pendiente"
+    db.close()
+    assert len(eventos(entorno, caso_id, TipoEvento.DISPOSITIVO_CAMBIO_MAC)) == 1
 
 
 def test_hallazgos_se_muestran_en_el_caso_y_en_objetivos(entorno):
@@ -451,6 +520,36 @@ def test_cierre_informe_y_verificacion(entorno):
     db.close()
     r = secre.get(f"/casos/{caso_id}/verificacion")
     assert "ALTERADA" in r.text and "#2" in r.text
+
+
+def test_con_la_consola_abierta_no_se_cierra_el_caso(entorno, monkeypatch):
+    from app.services import consola_service
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    monkeypatch.setattr(consola_service, "consola_abierta", lambda cid: cid == caso_id)
+    assert "Hay una consola libre abierta" in c.get(f"/casos/{caso_id}/cerrar").text
+    r = c.post(f"/casos/{caso_id}/cerrar", data={"csrf": csrf(c, f"/casos/{caso_id}"), "motivo": "Fin del procedimiento"})
+    assert "terminala con" in r.text and "no entraría en la cadena" in r.text
+    assert eventos(entorno, caso_id, TipoEvento.CASO_CERRADO_MANUAL) == []
+
+
+def test_consola_con_el_caso_cerrado_termina_sin_tocar_la_cadena(entorno, capsys):
+    from app.cli import consola
+    caso_id = crear_caso(entorno)
+    _triage_hecho(entorno, caso_id)
+    db = entorno.db()
+    op, caso = db.get(Usuario, 3), db.get(Caso, caso_id)       # consola abierta
+    c = ingresar(entorno, "op1")                                # y se cierra desde la web
+    c.post(f"/casos/{caso_id}/cerrar", data={"csrf": csrf(c, f"/casos/{caso_id}"), "motivo": "Fin del procedimiento"})
+    antes = len(eventos(entorno, caso_id))
+    consola.bucle(db, caso, op, entrada=lambda p="": "cambiar")
+    db.close()
+    assert "El caso se cerró" in capsys.readouterr().out
+    assert len(eventos(entorno, caso_id)) == antes
+    db = entorno.db()
+    caso = db.get(Caso, caso_id)
+    assert caso_service.recalcular_hash_final(db, caso) == caso.hash_reporte_final
+    db.close()
 
 
 def test_informe_parcial_lo_pide_el_operador_y_queda_en_la_cadena(entorno):

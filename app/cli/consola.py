@@ -12,9 +12,14 @@ fija solo; si hay varios, se elige por número; 'cambiar' elige otro).
 El objetivo pasa por el gating y los comandos siguen las reglas de
 consola_service: cada comando, su salida (con hash y archivo de
 evidencia) y cada rechazo quedan en la cadena de auditoría.
+
+Mientras está abierta, la web no deja cerrar el caso. Si igual se cerrara
+(por ejemplo, con la marca borrada a mano), la consola termina: la cadena
+de un caso cerrado está sellada y no admite más eventos.
 """
 import argparse
 import getpass
+import signal
 import sys
 from typing import Optional
 
@@ -23,7 +28,7 @@ from sqlalchemy.orm import Session
 from app.models.caso import Caso, EstadoCaso
 from app.models.dispositivo import Dispositivo, EstadoDispositivo
 from app.models.usuario import CasoOperador, RolUsuario
-from app.services import consola_service, gating_service, triage_service, usuario_service
+from app.services import auditoria_service, consola_service, gating_service, triage_service, usuario_service
 
 INTENTOS = 3
 
@@ -79,8 +84,11 @@ def elegir_objetivo(db: Session, caso: Caso, usuario, entrada=input) -> Optional
     """
     Toma los objetivos definidos en el triage: si hay uno, lo fija solo; si hay
     varios, se elige por número. El elegido pasa por el gating (queda en la cadena).
+    Con el caso cerrado levanta CasoCerrado: la consola termina.
     """
     db.refresh(caso)
+    if caso.estado != EstadoCaso.ABIERTO:
+        raise auditoria_service.CasoCerrado(caso.id)
     objetivos = objetivos_del_caso(caso)
     if not objetivos:
         print("[!] No hay equipos marcados como OBJETIVO. Hacé el triage en la web y volvé a abrir la consola.")
@@ -112,6 +120,14 @@ def elegir_objetivo(db: Session, caso: Caso, usuario, entrada=input) -> Optional
 
 
 def bucle(db: Session, caso: Caso, usuario, entrada=input) -> None:
+    try:
+        _bucle(db, caso, usuario, entrada)
+    except auditoria_service.CasoCerrado:
+        db.rollback()
+        print("\n[!] El caso se cerró: su cadena está sellada y la consola termina.")
+
+
+def _bucle(db: Session, caso: Caso, usuario, entrada) -> None:
     target = elegir_objetivo(db, caso, usuario, entrada)
     if target is None:
         return
@@ -135,11 +151,15 @@ def bucle(db: Session, caso: Caso, usuario, entrada=input) -> None:
             continue
         db.refresh(caso)
         if caso.estado != EstadoCaso.ABIERTO:
-            print("[!] El caso se cerró: la consola termina.")
-            return
+            raise auditoria_service.CasoCerrado(caso.id)
         res = consola_service.ejecutar_comando_consola(
             db, caso_id=caso.id, username=usuario.username, target_ip=target, comando_str=comando)
         db.commit()
+        if res.status == "caso_cerrado":
+            print(f"\n[!] El caso se cerró mientras corría el comando. La salida quedó en "
+                  f"{res.ruta_evidencia or '(no se pudo guardar)'} (SHA-256 {res.evidencia_hash}), "
+                  "pero ya no entra en la cadena: el caso está sellado. La consola termina.")
+            return
         if res.status in ("comando_prohibido", "target_invalido"):
             print(f"\n[!] BLOQUEADO: {res.motivo_rechazo}")
         elif res.status == "error" and not res.ejecutado:
@@ -147,6 +167,8 @@ def bucle(db: Session, caso: Caso, usuario, entrada=input) -> None:
         else:
             print(f"\n[i] Comando terminado: {res.status} ({res.duracion_segundos:.1f} s) · "
                   f"SHA-256 de la salida: {res.evidencia_hash}")
+            print(f"    Evidencia: {res.ruta_evidencia}" if res.ruta_evidencia else
+                  "    [!] No se pudo guardar el archivo de evidencia: el comando y su hash quedaron en la cadena.")
 
 
 def main(argv=None) -> int:
@@ -158,6 +180,8 @@ def main(argv=None) -> int:
     from app.models.base import SessionLocal
     import app.models  # noqa: F401
 
+    # Cerrar la ventana de la terminal manda SIGHUP: así igual se borra la marca de consola abierta.
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))
     print("=" * 60)
     print(f"  SHARUR · CONSOLA LIBRE · caso #{args.caso}")
     print("=" * 60)
@@ -168,7 +192,8 @@ def main(argv=None) -> int:
             print(f"[!] {caso}")
             return _esperar_y_salir(1)
         print(f"[+] {usuario.username}, operador del caso {caso.numero_causa}.")
-        bucle(db, caso, usuario)
+        with consola_service.consola_en_uso(caso.id):
+            bucle(db, caso, usuario)
         print("\n[i] Consola cerrada.")
         return _esperar_y_salir(0)
     except KeyboardInterrupt:

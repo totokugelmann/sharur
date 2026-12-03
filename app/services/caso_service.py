@@ -65,8 +65,9 @@ def recalcular_hash_final(db: Session, caso: Caso) -> str:
 
 
 def cerrar_caso(db: Session, caso: Caso, motivo_cierre: str, cerrado_por: str) -> Caso:
-    # PUNTO 2: Validar que no esté cerrado
-    if caso.estado in [EstadoCaso.CERRADO_MANUAL, EstadoCaso.CERRADO_AUTOMATICO]:
+    # El estado se comprueba con la fila bloqueada: dos cierres simultáneos
+    # (doble envío del formulario) no pueden pasar los dos.
+    if caso.estado != EstadoCaso.ABIERTO or auditoria_service.bloquear_caso(db, caso.id) != EstadoCaso.ABIERTO:
         raise ValueError("El caso ya se encuentra cerrado y no puede volver a cerrarse.")
 
     caso.motivo_cierre = motivo_cierre

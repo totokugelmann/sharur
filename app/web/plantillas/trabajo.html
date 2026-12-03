@@ -21,7 +21,8 @@
     {% if r.aviso %}<div class="aviso aviso-info">{{ r.aviso }}</div>{% endif %}
     {% if r.estado_nmap is defined %}
       <p>nmap: <strong>{{ r.estado_nmap }}</strong> · SHA-256 de la salida <code class="hash">{{ r.hash }}</code></p>
-      <p>{{ r.hallazgos }} hallazgo(s) registrado(s).</p>
+      {% if r.archivo %}<p class="nota">Salida guardada en <code>{{ r.archivo }}</code> (se comprueba con <code>sha256sum</code>).</p>{% endif %}
+      <p>{{ r.hallazgos }} hallazgo(s) nuevo(s) registrado(s).</p>
       {% if r.salida %}<details><summary>Salida de nmap</summary><pre class="salida">{{ r.salida }}</pre></details>{% endif %}
     {% endif %}
   {% endif %}

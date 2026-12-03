@@ -53,7 +53,6 @@ def crear_app(sesiones=None, config=None, trabajos=None) -> FastAPI:
     secreto = config.WEB_SECRET_KEY
     if not secreto:
         secreto = secrets.token_urlsafe(32)
-        # (sin la palabra que el filtro de logs oculta, para que el aviso se vea)
         logger.warning("No hay clave de firma de sesiones en el .env (ver docs/WEB.md): se generó una "
                        "al iniciar y las sesiones se pierden cada vez que se reinicia la web.")
 

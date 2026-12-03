@@ -11,20 +11,23 @@ from app.services import auditoria_service
 
 
 def evaluar_gating(db: Session, caso_id: int, usuario: Usuario, target_ip: str = None) -> tuple[bool, str]:
-    # 1. Caso
-    caso = db.query(Caso).filter_by(id=caso_id).first()
+    # 1. Caso. Estos dos rechazos no van a la cadena: un caso inexistente no
+    # la tiene, y la de un caso cerrado está sellada con su hash final.
+    caso = db.get(Caso, caso_id, populate_existing=True)
     if not caso:
-        return _rechazar(db, caso_id, usuario, target_ip, "El caso no existe.")
+        return False, "El caso no existe."
     if caso.estado != EstadoCaso.ABIERTO:
-        return _rechazar(db, caso_id, usuario, target_ip, "El caso ya se encuentra cerrado.")
+        return False, "El caso ya se encuentra cerrado."
 
     # 2. Usuario
     if not usuario.activo:
         return _rechazar(db, caso_id, usuario, target_ip, "El usuario está dado de baja.")
-    if usuario.rol == RolUsuario.OPERADOR:
-        asignado = db.query(CasoOperador).filter_by(caso_id=caso_id, usuario_id=usuario.id).first()
-        if not asignado:
-            return _rechazar(db, caso_id, usuario, target_ip, "El operador no está asignado a este caso.")
+    # La web y la consola ya filtran por rol; el gating lo exige igual (defensa en profundidad).
+    if usuario.rol != RolUsuario.OPERADOR:
+        return _rechazar(db, caso_id, usuario, target_ip, "Sólo el operador asignado puede operar el caso.")
+    asignado = db.query(CasoOperador).filter_by(caso_id=caso_id, usuario_id=usuario.id).first()
+    if not asignado:
+        return _rechazar(db, caso_id, usuario, target_ip, "El operador no está asignado a este caso.")
 
     # 3. Orden Judicial (Fechas)
     orden = caso.ordenes[0] if caso.ordenes else None

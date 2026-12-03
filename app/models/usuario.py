@@ -26,7 +26,8 @@ class CasoOperador(Base):
     """Tabla para asignar un solo operador a un caso."""
     __tablename__ = "casos_operadores"
 
-    # El hecho de que caso_id sea primary_key evita que se asignen dos operadores al mismo caso
+    # La clave (caso_id, usuario_id) impide repetir la misma asignación. Que cada caso
+    # tenga un solo operador lo controla orden_service.asignar_operador (no se reasigna).
     caso_id: Mapped[int] = mapped_column(ForeignKey("casos.id"), primary_key=True)
     usuario_id: Mapped[int] = mapped_column(ForeignKey("usuarios.id"), primary_key=True)
     

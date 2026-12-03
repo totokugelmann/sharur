@@ -216,3 +216,69 @@ def test_nvd_caida_al_verificar_el_cve_del_modelo_se_avisa(monkeypatch, entorno,
     res = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
     assert res[0].confianza == ConfianzaHallazgo.PROBABLE and "NVD no disponible" in res[0].descripcion
     assert "no respondió" in capsys.readouterr().out
+
+
+# ── El modelo sólo sugiere (anexo); tipos de evento; sin duplicados (03/12) ──
+def test_cve_del_modelo_que_existe_en_la_nvd_queda_en_el_anexo(monkeypatch, entorno):
+    """Existir en la NVD no prueba que afecte a esa versión: sigue siendo una sugerencia."""
+    guardados, tool = entorno
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", lambda p, v: ResultadoBusquedaCVE(ESTADO_VERIFICADO, []))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([{
+        "titulo": "Log4Shell", "descripcion": "ver CVE-2021-44228 y CVE-2099-0001", "severidad_sugerida": "critica",
+        "cita_evidencia": "22/tcp open  ssh     OpenSSH 4.7p1 Debian 8ubuntu1 (protocol 2.0)",
+        "cve_id": "CVE-2021-44228"}], False))
+    monkeypatch.setattr(svc, "verificar_cve_en_nvd", lambda c: SimpleNamespace(
+        existe=True, estado=ESTADO_VERIFICADO, cvss_score=10.0, severidad_nvd="CRITICAL", descripcion="Apache Log4j2"))
+    h, = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert h.confianza == ConfianzaHallazgo.PROBABLE and not h.nvd_verificado and h.cve_id == "CVE-2021-44228"
+    assert "no se verificó que afecte a esta versión" in h.descripcion
+    assert "CVE-2021-44228" in h.descripcion and "CVE-2099-0001" not in h.descripcion
+
+
+def test_tipos_de_evento_del_analisis(monkeypatch, entorno):
+    guardados, tool = entorno
+    tipos = []
+    monkeypatch.setattr(svc.auditoria_service, "registrar_evento", lambda db, **k: tipos.append(k["tipo_evento"].name))
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", lambda p, v: (
+        ResultadoBusquedaCVE(ESTADO_VERIFICADO, [CveEncontrado("CVE-2011-2523", "d", 9.8, "CRITICAL")]) if p == "vsftpd"
+        else ResultadoBusquedaCVE(ESTADO_NO_DISPONIBLE, [], "503")))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([
+        {"titulo": "SSH viejo", "descripcion": "d", "severidad_sugerida": "baja",
+         "cita_evidencia": "22/tcp open  ssh     OpenSSH 4.7p1 Debian 8ubuntu1 (protocol 2.0)"},
+        {"titulo": "Inventado", "descripcion": "d", "severidad_sugerida": "baja", "cita_evidencia": "8080/tcp open http"},
+    ], False))
+    svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert tipos == ["HALLAZGO_VALIDADO", "NVD_NO_DISPONIBLE", "ACCION_AUTORIZADA",
+                     "HALLAZGO_IA_PROPUESTO", "HALLAZGO_DESCARTADO"]
+
+
+def test_repetir_el_analisis_no_duplica_hallazgos():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import app.models  # noqa: F401
+    from app.models.base import Base
+    from app.models.hallazgo import Hallazgo
+    from app.services import caso_service
+
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    db = sessionmaker(bind=eng)()
+    caso = caso_service.crear_caso(db, {"numero_causa": "EXP-A", "numero_oficio": "OF-A", "caratula": "",
+                                        "juzgado_interviniente": "", "fiscalia_interviniente": None,
+                                        "descripcion": None}, creado_por="secre")
+    db.commit()
+    tool = SimpleNamespace(status="ok", output=NMAP, command=["nmap"], evidence_hash="h" * 64)
+    sugerencia = {"titulo": "SSH viejo", "descripcion": "d", "severidad_sugerida": "baja",
+                  "cita_evidencia": "22/tcp open  ssh     OpenSSH 4.7p1 Debian 8ubuntu1 (protocol 2.0)"}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(svc, "buscar_cves_por_producto", lambda p, v: ResultadoBusquedaCVE(
+            ESTADO_VERIFICADO, [CveEncontrado("CVE-2011-2523", "d", 9.8, "CRITICAL")] if p == "vsftpd" else []))
+        mp.setattr(svc, "proponer_hallazgos", lambda blob: ([sugerencia], False))
+        primera = svc.analizar_evidencia(db, caso.id, "op", "nmap", tool)
+        db.commit()
+        segunda = svc.analizar_evidencia(db, caso.id, "op", "nmap", tool)   # reintento
+        db.commit()
+    assert len(primera) == 2 and segunda == []
+    assert db.query(Hallazgo).filter_by(caso_id=caso.id).count() == 2
+    db.close()

@@ -104,6 +104,7 @@ class Clasificacion:
 _ARP_RE = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})\s+(.*)$")
 _HOST_RE = re.compile(r"^Nmap scan report for (?:\S+ \()?(\d{1,3}(?:\.\d{1,3}){3})\)?\s*$")
 _PUERTO_RE = re.compile(r"^(\d+)/(tcp|udp)\s+open\s+(\S+)")
+_MAC_NMAP_RE = re.compile(r"^MAC Address: ([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})", re.MULTILINE)
 
 
 def parsear_arp_scan(salida: str) -> list[EquipoDetectado]:
@@ -133,6 +134,19 @@ def puertos_por_host(salida_nmap: str) -> dict[str, list[tuple[int, str]]]:
         if p and actual:
             resultado[actual].append((int(p.group(1)), p.group(3)))
     return resultado
+
+
+def mac_en_salida_nmap(salida: str) -> Optional[str]:
+    """La MAC que informa nmap al escanear un equipo de la misma red ('MAC Address: ...'), si la informa."""
+    m = _MAC_NMAP_RE.search(salida or "")
+    return m.group(1).lower() if m else None
+
+
+def mac_distinta(guardada: Optional[str], vista: Optional[str]) -> bool:
+    """Las dos MAC se conocen y no coinciden."""
+    a = (guardada or "").replace("-", ":").lower()
+    b = (vista or "").replace("-", ":").lower()
+    return bool(a and b and a != b)
 
 
 def es_mac_aleatoria(mac: str, fabricante: str = "") -> bool:
@@ -198,11 +212,43 @@ def leer_senales(texto: Optional[str]) -> Optional[dict]:
 
 
 # ── Registro en la base y en la cadena ──────────────────────────────
+def registrar_cambio_de_mac(db: Session, caso_id: int, disp: Dispositivo, mac_nueva: str, username: str,
+                            origen: str, equipo: Optional[EquipoDetectado] = None,
+                            c: Optional[Clasificacion] = None) -> Dispositivo:
+    """
+    La IP de un equipo ya registrado respondió con otra MAC: puede ser otro
+    equipo (el DHCP reasignó la dirección). La decisión anterior (objetivo o
+    descarte) era sobre el equipo anterior, así que vuelve a PENDIENTE y el
+    operador tiene que decidir de nuevo. Queda en la cadena.
+    """
+    equipo = equipo or EquipoDetectado(ip=disp.identificador, mac=mac_nueva, fabricante="")
+    c = c or clasificar(equipo, [], None)
+    mac_anterior, estado_anterior = disp.mac, disp.estado
+    disp.mac = mac_nueva
+    disp.senales = a_json(equipo, c)
+    disp.estado = EstadoDispositivo.PENDIENTE
+    disp.motivo_descarte = None
+    db.flush()
+    auditoria_service.registrar_evento(
+        db, caso_id=caso_id, tipo_evento=TipoEvento.DISPOSITIVO_CAMBIO_MAC,
+        descripcion=(f"La IP {disp.identificador} respondió con otra MAC {origen} ({mac_anterior} -> "
+                     f"{mac_nueva}): puede ser otro equipo. Estaba {estado_anterior.value.upper()}; "
+                     "vuelve a pendiente y hay que decidir de nuevo."),
+        actor_username=username, dispositivo_id=disp.id,
+        detalle={"ip": disp.identificador, "mac_anterior": mac_anterior, "mac_nueva": mac_nueva,
+                 "estado_anterior": estado_anterior.value, "origen": origen, "fabricante": equipo.fabricante,
+                 "tipo": c.tipo, "confianza": c.confianza, "senales": c.senales, "metodo": c.metodo},
+    )
+    return disp
+
+
 def registrar_inventario(db: Session, caso_id: int, orden_id: int, username: str,
                          clasificados: list[tuple[EquipoDetectado, Clasificacion]]) -> list[Dispositivo]:
     """
     Guarda cada equipo nuevo como PENDIENTE y registra un evento con su
-    clasificacion. Devuelve los dispositivos que siguen pendientes de decision.
+    clasificacion. Si una IP ya registrada aparece con otra MAC, vuelve a
+    PENDIENTE (registrar_cambio_de_mac). Devuelve los dispositivos que
+    siguen pendientes de decision.
     """
     pendientes = []
     for equipo, c in clasificados:
@@ -220,6 +266,9 @@ def registrar_inventario(db: Session, caso_id: int, orden_id: int, username: str
                          "tipo": c.tipo, "confianza": c.confianza, "senales": c.senales,
                          "puertos": c.puertos, "metodo": c.metodo},
             )
+        elif mac_distinta(disp.mac, equipo.mac):
+            registrar_cambio_de_mac(db, caso_id, disp, equipo.mac.lower(), username, "en una nueva detección",
+                                    equipo, c)
         if disp.estado == EstadoDispositivo.PENDIENTE:
             pendientes.append(disp)
     return pendientes

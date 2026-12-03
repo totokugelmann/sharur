@@ -33,7 +33,7 @@ def ver_ingreso(request: Request, siguiente: str = ""):
 @router.post("/ingresar")
 def ingresar(request: Request, formulario=Depends(leer_formulario), db: Session = Depends(obtener_db)):
     seguridad.verificar_csrf(request, formulario)
-    nombre = str(formulario.get("usuario", "")).strip()
+    nombre = str(formulario.get("usuario", "")).strip().lower()
     clave = str(formulario.get("clave", ""))
     siguiente = _destino_seguro(str(formulario.get("siguiente", "")))
     ip = request.client.host if request.client else ""

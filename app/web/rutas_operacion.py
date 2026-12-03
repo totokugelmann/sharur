@@ -12,6 +12,7 @@ Operación del caso (sólo el operador asignado, con el caso abierto):
 Antes de detectar o escanear pasa el gating (vigencia, operador y, para
 un objetivo, que haya sido marcado como tal en el triage).
 """
+import ipaddress
 import json
 from functools import partial
 
@@ -218,9 +219,20 @@ def _analizar(caso_id: int, disp_id: int, ip: str, username: str, interfaz, db, 
     trabajo.etapa = f"Escaneando puertos y servicios de {ip} (nmap)"
     res = tools_service.run_nmap(db, caso_id, disp_id, username, ip, profile="obj_default", interfaz=interfaz)
     db.commit()
-    trabajo.resultado.update(ip=ip, estado_nmap=res.status, hash=res.evidence_hash,
+    trabajo.resultado.update(ip=ip, estado_nmap=res.status, hash=res.evidence_hash, archivo=res.evidence_path,
                              salida=(res.output or res.stderr or "")[:30000], hallazgos=0)
     if res.status not in ("ok", "error"):
+        return
+
+    # ¿Es el mismo equipo que se decidió en el triage? nmap informa la MAC en la misma red.
+    disp = db.get(Dispositivo, disp_id)
+    mac = triage_service.mac_en_salida_nmap(res.output)
+    if triage_service.mac_distinta(disp.mac, mac):
+        anterior = disp.mac
+        triage_service.registrar_cambio_de_mac(db, caso_id, disp, mac, username, "en el escaneo")
+        db.commit()
+        trabajo.resultado["aviso"] = (f"{ip} respondió con otra MAC ({anterior} -> {mac}): puede ser otro equipo. "
+                                      "No se analizó. El equipo volvió a pendiente: decidí de nuevo en el triage.")
         return
     trabajo.etapa = "Verificando versiones en la NVD y analizando con el modelo local (puede tardar varios minutos)"
     try:
@@ -248,17 +260,31 @@ def analizar(caso_id: int, disp_id: int, request: Request, formulario=Depends(le
     if disp is None or orden is None or disp.orden_id != orden.id:
         raise seguridad.NoEncontrado("Ese equipo no es de este caso.")
 
+    # nmap sale por la interfaz de la red de trabajo (-e). Si ya no está conectada, no se
+    # escanea: sin -e saldría por otra red, que puede usar el mismo rango (192.168.1.0/24).
+    redes = _redes_de_trabajo(db, caso.id)
+    nombre = redes[0].get("nombre") if redes else None
+    interfaz = red_service.buscar(nombre) if nombre else None
+    if interfaz is None or not interfaz.activa:
+        seguridad.avisar(request, f"La red de trabajo ({nombre or 'sin elegir'}) no está conectada: no se escanea, "
+                                  "porque nmap saldría por otra red. Volvé a conectarla o elegila de nuevo en "
+                                  "Red de trabajo y triage.", "error")
+        return ir(volver)
+    if ipaddress.ip_address(disp.identificador) not in ipaddress.ip_network(interfaz.red, strict=False):
+        seguridad.avisar(request, f"{disp.identificador} no está en la red que tiene ahora {interfaz.nombre} "
+                                  f"({interfaz.red}): no se escanea. Elegí la red de nuevo en Red de trabajo y triage.",
+                         "error")
+        return ir(volver)
+
     autorizado, motivo = gating_service.evaluar_gating(db, caso.id, usuario, disp.identificador)
     db.commit()
     if not autorizado:
         seguridad.avisar(request, f"Acción bloqueada: {motivo}", "error")
         return ir(volver)
 
-    redes = _redes_de_trabajo(db, caso.id)
-    interfaz = redes[0].get("nombre") if redes and red_service.buscar(redes[0].get("nombre", "")) else None
     trabajo = request.app.state.trabajos.lanzar(
         caso.id, usuario.id, f"Escaneo y análisis de {disp.identificador}",
-        partial(_analizar, caso.id, disp.id, disp.identificador, usuario.username, interfaz), volver_a=volver)
+        partial(_analizar, caso.id, disp.id, disp.identificador, usuario.username, interfaz.nombre), volver_a=volver)
     return ir(f"/trabajos/{trabajo.id}")
 
 

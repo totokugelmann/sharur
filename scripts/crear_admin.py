@@ -18,6 +18,7 @@ os.chdir(RAIZ)
 sys.path.insert(0, RAIZ)
 
 import app.models  # noqa: E402,F401
+from app.core.security import CLAVE_MAXIMA_BYTES, clave_demasiado_larga  # noqa: E402
 from app.models.base import SessionLocal  # noqa: E402
 from app.models.usuario import RolUsuario, Usuario  # noqa: E402
 from app.services import usuario_service  # noqa: E402
@@ -39,6 +40,10 @@ def main() -> int:
         clave = getpass.getpass("Contraseña: ")
         if len(clave) < CLAVE_MINIMA:
             print(f"[!] La contraseña tiene que tener al menos {CLAVE_MINIMA} caracteres.")
+            return 1
+        if clave_demasiado_larga(clave):
+            print(f"[!] La contraseña puede tener hasta {CLAVE_MAXIMA_BYTES} bytes "
+                  "(cada letra acentuada cuenta doble).")
             return 1
         if getpass.getpass("Repetí la contraseña: ") != clave:
             print("[!] Las contraseñas no coinciden.")

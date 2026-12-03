@@ -206,16 +206,37 @@ def test_admin_crea_usuarios_con_validaciones(entorno):
     assert "Usuario &#39;op3&#39; creado" in r.text or "Usuario 'op3' creado" in r.text
 
 
-def test_baja_corta_la_sesion_y_avisa_casos_abiertos(entorno):
-    crear_caso(entorno)
+def test_operador_con_casos_abiertos_no_se_da_de_baja(entorno):
+    """Sólo él puede cerrarlos: dado de baja, quedarían abiertos para siempre, sin hash final."""
+    caso_id = crear_caso(entorno)
     operador = ingresar(entorno, "op1")
     assert operador.get("/casos").status_code == 200
     admin = ingresar(entorno, "admin")
     r = admin.post("/usuarios/3/baja", data={"csrf": csrf(admin, "/usuarios")})
-    assert "dado de baja" in r.text and "EXP-W1" in r.text
+    assert "No se puede dar de baja" in r.text and "EXP-W1" in r.text
+    assert operador.get("/casos").status_code == 200
+
+    operador.post(f"/casos/{caso_id}/cerrar", data={"csrf": csrf(operador, f"/casos/{caso_id}"),
+                                                     "motivo": "Fin del procedimiento"})
+    r = admin.post("/usuarios/3/baja", data={"csrf": csrf(admin, "/usuarios")})
+    assert "dado de baja" in r.text and "No se puede" not in r.text
     assert operador.get("/casos", follow_redirects=False).headers["location"].startswith("/ingresar")
     r = admin.post("/usuarios/1/baja", data={"csrf": csrf(admin, "/usuarios")})
     assert "No podés darte de baja" in r.text
+
+
+def test_clave_de_mas_de_72_bytes_se_rechaza_sin_error(entorno):
+    c = ingresar(entorno, "admin")
+    clave = "contraseña-muy-larga-" * 4
+    r = c.post("/usuarios", data={"csrf": csrf(c, "/usuarios"), "nombre": "nuevo", "clave": clave, "clave2": clave,
+                                  "rol": "operador"})
+    assert r.status_code == 400 and "hasta 72 bytes" in r.text
+
+
+def test_el_nombre_de_usuario_no_distingue_mayusculas(entorno):
+    c = entorno.cliente()
+    r = c.post("/ingresar", data={"csrf": csrf(c), "usuario": " OP1 ", "clave": CLAVE}, follow_redirects=False)
+    assert r.status_code == 303
 
 
 # ── Alta de caso ────────────────────────────────────────────────────

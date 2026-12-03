@@ -1,14 +1,11 @@
 """
 Sharur SAIC - app/core/security.py
 
-Utilidades criptograficas para integridad de evidencia.
-
-Alcance de este modulo:
-- hashing/verificacion de integridad (SHA-256) de texto y de archivos.
+Utilidades criptograficas:
+- SHA-256 de texto y de archivos (integridad de la evidencia y de la cadena);
+- bcrypt para las contraseñas de los usuarios (ingreso a la web y a la consola).
 
 NO decide alcance de intervencion (eso es gating_service).
-NO maneja autenticacion (el MVP del CLI pide el operador por teclado
-y lo firma en la cadena de auditoria; no hay login ni tokens).
 """
 
 import hashlib
@@ -27,10 +24,21 @@ def sha256_of_file(path: str, chunk_size: int = 65536) -> str:
             digest.update(chunk)
     return digest.hexdigest()
 
-import bcrypt
+import bcrypt  # noqa: E402
+
+# bcrypt sólo usa los primeros 72 bytes, y bcrypt 5 rechaza una contraseña más larga.
+CLAVE_MAXIMA_BYTES = 72
+
+
+def clave_demasiado_larga(password: str) -> bool:
+    return len(password.encode("utf-8")) > CLAVE_MAXIMA_BYTES
+
 
 def hash_password(password: str) -> str:
+    if clave_demasiado_larga(password):
+        raise ValueError(f"La contraseña puede tener hasta {CLAVE_MAXIMA_BYTES} bytes.")
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     try:

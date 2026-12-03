@@ -112,7 +112,7 @@ Cada caso admite un trabajo a la vez (detección o análisis). Los trabajos vive
 El botón abre una terminal **en la notebook** con la consola del caso (`sharur_consola.py`). Por eso sólo funciona desde el navegador de la notebook.
 
 1. **Ingreso:** la consola pide la contraseña del operador y comprueba que sea el operador asignado y que el caso siga abierto.
-2. **Objetivo:** pide la IP del objetivo, que pasa por el gating (vigencia y equipo marcado como objetivo en el triage).
+2. **Objetivo:** lo toma de los equipos marcados como objetivo en el triage. Si hay uno, lo fija solo; si hay varios, se elige por número, y `cambiar` permite pasar a otro sin cerrar la consola. El objetivo pasa por el gating (vigencia y operador). Cada comando tiene que incluir su IP.
 3. **Registro:** cada comando, su salida (con hash y archivo de evidencia) y cada rechazo quedan en la cadena. Los rechazos incluyen los binarios destructivos, los patrones de inyección y otra IP distinta del objetivo.
 
 La terminal se busca sola (`x-terminal-emulator`, qterminal, xfce4-terminal, gnome-terminal, konsole o xterm). Para elegir otra: `WEB_TERMINAL` en el `.env`. Si la web no corre dentro del escritorio, avisa que no hay pantalla donde abrirla.
@@ -138,6 +138,7 @@ Después hay que reiniciar la web.
 | El navegador avisa que el certificado no es de confianza | Falta instalar `sharur-ca.crt` en esa PC, o cambió la IP de la notebook | Instalar la autoridad; volver a generar el certificado |
 | `arp-scan no tiene permisos de red` | Falta `setcap` | `sudo scripts/web/permisos_herramientas.sh` |
 | `es un túnel de capa 3` | Se eligió una interfaz `tun` | Usar una VPN de capa 2 (TAP) o la red del lugar |
+| La consola dice `No hay equipos marcados como OBJETIVO` | Todavía no se hizo el triage, o se descartó todo | Hacer el triage en la web y volver a abrir la consola |
 | `no hay una pantalla donde abrir la terminal` | La web se inició fuera del escritorio (por ssh o como servicio) | Iniciarla desde la sesión gráfica |
 | `La base no tiene el esquema` | Base nueva o desactualizada | `crear_esquema.py` (nueva) o `alembic upgrade head` |
 | `NVD no disponible` en el análisis | Sin internet, o la NVD caída | Los CVE quedan sin verificar; repetir el análisis con conexión |

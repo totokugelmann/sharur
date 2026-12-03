@@ -248,7 +248,7 @@ def test_tipos_de_evento_del_analisis(monkeypatch, entorno):
         {"titulo": "Inventado", "descripcion": "d", "severidad_sugerida": "baja", "cita_evidencia": "8080/tcp open http"},
     ], False))
     svc.analizar_evidencia(None, 1, "op", "nmap", tool)
-    assert tipos == ["HALLAZGO_VALIDADO", "NVD_NO_DISPONIBLE", "ACCION_AUTORIZADA",
+    assert tipos == ["ACCION_AUTORIZADA", "HALLAZGO_VALIDADO", "NVD_NO_DISPONIBLE", "ACCION_AUTORIZADA",
                      "HALLAZGO_IA_PROPUESTO", "HALLAZGO_DESCARTADO"]
 
 

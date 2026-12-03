@@ -34,4 +34,35 @@
     <p>El caso sigue abierto: el hash final se calcula al cerrarlo.</p>
   {% endif %}
 </section>
+
+<section class="tarjeta">
+  <h2>Archivos de evidencia</h2>
+  {% if not archivos %}
+    <p>Todavía no hay salidas de herramientas ni de la consola registradas.</p>
+  {% else %}
+    {% if problemas %}
+      <div class="resultado mal">{{ problemas|length }} con problemas · {{ integros }} íntegro(s) de {{ archivos|length }}</div>
+    {% else %}
+      <div class="resultado bien">{{ integros }} íntegro(s) de {{ archivos|length }}</div>
+    {% endif %}
+    <p class="nota">Se recalcula el SHA-256 de cada archivo de <code>evidence_storage/</code> y se compara con el que quedó
+       en la cadena (y, por ella, en el hash final).</p>
+    <table>
+      <thead><tr><th>Evento</th><th>Archivo</th><th>Estado</th><th>SHA-256 en la cadena</th></tr></thead>
+      <tbody>
+      {% for a in archivos %}
+        <tr>
+          <td>#{{ a.secuencia }}</td>
+          <td><code>{{ a.nombre }}</code><br><span class="nota">{{ a.descripcion }}</span></td>
+          <td>{% if a.estado == 'íntegro' %}<span class="estado bien">{{ a.estado }}</span>
+              {% elif a in problemas %}<span class="estado mal">{{ a.estado }}</span>
+              {% else %}<span class="estado">{{ a.estado }}</span>{% endif %}
+              {% if a.detalle %}<br><span class="nota">{{ a.detalle }}</span>{% endif %}</td>
+          <td><code class="hash corto" title="{{ a.hash_registrado }}">{{ a.hash_registrado[:12] }}…</code></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</section>
 {% endblock %}

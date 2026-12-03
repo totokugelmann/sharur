@@ -21,8 +21,8 @@ from app.models.auditoria import EventoAuditoria
 from app.models.caso import Caso, EstadoCaso
 from app.models.hallazgo import Hallazgo
 from app.models.usuario import CasoOperador, RolUsuario, Usuario
-from app.services import (auditoria_service, caso_service, consola_service, orden_service, reporte_service,
-                          triage_service)
+from app.services import (auditoria_service, caso_service, consola_service, evidencia_service, orden_service,
+                          reporte_service, triage_service)
 from app.web import seguridad
 from app.web.aplicacion import ir, mostrar
 from app.web.seguridad import leer_formulario, obtener_db
@@ -249,8 +249,11 @@ def verificacion(caso_id: int, request: Request, db: Session = Depends(obtener_d
         recalculado = caso_service.recalcular_hash_final(db, caso)
         final = {"guardado": caso.hash_reporte_final, "recalculado": recalculado,
                  "coincide": recalculado == caso.hash_reporte_final}
+    archivos = evidencia_service.verificar_archivos(db, caso.id)
     return mostrar(request, "verificacion.html", {
-        "caso": caso, "cadena": cadena, "final": final,
+        "caso": caso, "cadena": cadena, "final": final, "archivos": archivos,
+        "problemas": [a for a in archivos if a.estado in evidencia_service.PROBLEMAS],
+        "integros": sum(1 for a in archivos if a.estado == evidencia_service.INTEGRO),
         "momento": reloj.ahora_utc(db),
     }, usuario=usuario)
 

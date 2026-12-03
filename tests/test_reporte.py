@@ -94,3 +94,44 @@ def test_fechas_en_hora_local_y_hash_final_solo_cerrado(db):
     db.commit()
     html = reporte_service.construir_html(db, caso)
     assert "Hash final del caso" in html and caso.hash_reporte_final in html and "Informe parcial" not in html
+
+
+def test_cada_hallazgo_con_su_equipo_anexo_sin_descartadas_y_cadena_con_hora(db):
+    from datetime import date
+    from app.models.auditoria import TipoEvento
+    from app.models.dispositivo import Dispositivo, EstadoDispositivo
+    from app.models.orden import Orden
+    from app.services import auditoria_service
+    caso = _caso(db)
+    orden = Orden(caso_id=caso.id, numero_orden="O", juez_firmante="J", alcance="A", imputado_identificacion="I",
+                  fundamento="F", vigente_desde=date.today(), vigente_hasta=date.today())
+    db.add(orden)
+    db.flush()
+    a = Dispositivo(orden_id=orden.id, identificador="192.168.1.2", mac="52:74:45:00:00:02", estado=EstadoDispositivo.OBJETIVO)
+    b = Dispositivo(orden_id=orden.id, identificador="192.168.1.9", mac="52:74:45:00:00:09", estado=EstadoDispositivo.OBJETIVO)
+    db.add_all([a, b])
+    db.flush()
+
+    def hallazgo(disp, titulo, confianza, cve=None):
+        db.add(Hallazgo(caso_id=caso.id, dispositivo_id=disp.id, herramienta_origen="nmap", comando_ejecutado="nmap",
+                        cve_id=cve, titulo=titulo, descripcion="d", cita_evidencia="22/tcp open ssh",
+                        evidencia_cruda_hash="x", severidad=SeveridadHallazgo.MEDIA, confianza=confianza))
+    hallazgo(a, "CVE en el equipo A", ConfianzaHallazgo.CONFIRMADA, "CVE-2018-15473")
+    hallazgo(b, "Sugerencia en el equipo B", ConfianzaHallazgo.PROBABLE)
+    hallazgo(b, "Sugerencia inventada", ConfianzaHallazgo.DESCARTADA)
+    auditoria_service.registrar_evento(db, caso_id=caso.id, tipo_evento=TipoEvento.ACCION_AUTORIZADA,
+                                       descripcion="Consulta a la NVD", actor_username="op", dispositivo_id=a.id,
+                                       detalle={"consulta_nvd": True, "puerto": 22, "protocolo": "tcp",
+                                                "producto": "OpenSSH", "version": "7.4", "termino": "OpenSSH",
+                                                "total": 12, "registrados": ["CVE-2018-15473"] * 5,
+                                                "incompleta": False})
+    db.commit()
+    html = reporte_service.construir_html(db, caso)
+    evidencia = html.split("<h2>3.")[1].split("<h2>4.")[0]
+    anexo = html.split("<h2>4.")[1].split("<h2>5.")[0]
+    cadena = html.split("<h2>5.")[1]
+    assert "<td>192.168.1.2</td>" in evidencia and "CVE en el equipo A" in evidencia
+    assert "12 (se registran los 5 de mayor CVSS)" in evidencia and "<td>OpenSSH</td>" in evidencia
+    assert "<td>192.168.1.9</td>" in anexo and "Sugerencia en el equipo B" in anexo
+    assert "Sugerencia inventada" not in html and "además 1 sugerencia(s)" in anexo
+    assert "<th>Momento</th>" in cadena

@@ -159,6 +159,23 @@ def analizar_evidencia(
             if busqueda.estado != ESTADO_VERIFICADO:
                 continue
 
+            # Qué se consultó y cuántos CVE afectan a esa versión (el informe lo muestra).
+            total = busqueda.total if busqueda.total is not None else len(busqueda.cves)
+            texto = (f"Consulta a la NVD: {p.producto} {p.version} (puerto {p.puerto}/{p.protocolo}), "
+                     f"buscado como '{busqueda.termino or p.producto}': {total} CVE afectan a esa versión")
+            if total > len(busqueda.cves):
+                texto += f"; se registran los {len(busqueda.cves)} de mayor CVSS"
+            if busqueda.incompleta:
+                texto += "; la NVD tenía más resultados de los que devuelve una consulta (puede faltar alguno)"
+            auditoria_service.registrar_evento(
+                db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_AUTORIZADA, descripcion=texto + ".",
+                actor_username=username, dispositivo_id=dispositivo_id,
+                detalle={"consulta_nvd": True, "puerto": p.puerto, "protocolo": p.protocolo,
+                         "producto": p.producto, "version": p.version, "termino": busqueda.termino or p.producto,
+                         "total": total, "registrados": [c.cve_id for c in busqueda.cves],
+                         "incompleta": busqueda.incompleta},
+            )
+
             for cve in busqueda.cves:
                 if cve.cve_id in cves_registrados:
                     continue  # el mismo CVE en otro puerto (ej. Samba en 139 y 445)

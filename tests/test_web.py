@@ -361,6 +361,47 @@ def test_la_salida_de_arp_scan_y_nmap_queda_como_evidencia(entorno):
         assert f"caso_{caso_id}" in detalle["ruta_evidencia"]
 
 
+def test_verificacion_de_los_archivos_de_evidencia(entorno):
+    import json
+    import os
+    from app.services import evidencia_service
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    _detectar(c, caso_id)
+    # Un evento de la versión anterior: la consola guardaba un encabezado y el hash era sólo de la salida.
+    viejo = os.path.join(evidencia_service.carpeta_del_caso(caso_id), "consola_echo_20261201_100000.txt")
+    with open(viejo, "w", encoding="utf-8") as fh:
+        fh.write("=== REGISTRO DE CONSOLA SHARUR ===\nComando: echo\n" + "=" * 40 + "\n\n"
+                 "--- SALIDA UNIFICADA (STDOUT/STDERR) ---\n" + "hola\n" + "\n")
+    db = entorno.db()
+    from app.core.security import sha256_of_text
+    auditoria_service.registrar_evento(db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_AUTORIZADA,
+                                       descripcion="Consola: 'echo' ejecutado (status=ok).", actor_username="op1",
+                                       detalle={"binario": "echo", "status": "ok", "evidencia_hash": sha256_of_text("hola\n"),
+                                                "ruta_evidencia": viejo})
+    auditoria_service.registrar_evento(db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_AUTORIZADA,
+                                       descripcion="Herramienta 'nmap' ejecutada (status=ok).", actor_username="op1",
+                                       detalle={"tool": "nmap", "status": "ok", "evidencia_hash": "a" * 64})
+    db.commit()
+    estados = [a.estado for a in evidencia_service.verificar_archivos(db, caso_id)]
+    assert estados == [evidencia_service.INTEGRO] * 3 + [evidencia_service.NO_SE_GUARDABA]
+
+    arp, nmap = [json.loads(e.detalle_json)["ruta_evidencia"] for e in eventos(entorno, caso_id, TipoEvento.ACCION_AUTORIZADA)
+                 if "Herramienta" in e.descripcion and "ruta_evidencia" in e.detalle_json]
+    with open(arp, "a", encoding="utf-8") as fh:
+        fh.write("192.168.1.99\taa:bb:cc:dd:ee:ff\tagregado a mano\n")
+    os.remove(nmap)
+    estados = [a.estado for a in evidencia_service.verificar_archivos(db, caso_id)]
+    db.close()
+    assert estados[:2] == [evidencia_service.ALTERADO, evidencia_service.FALTA]
+    r = ingresar(entorno, "secre").get(f"/casos/{caso_id}/verificacion")
+    assert "2 con problemas" in r.text and "alterado" in r.text and "falta el archivo" in r.text
+    db = entorno.db()
+    informe = reporte_service.construir_html(db, db.get(Caso, caso_id))
+    db.close()
+    assert "6. Archivos de evidencia" in informe and os.path.basename(arp) in informe and "alterado" in informe
+
+
 def test_detectar_rechaza_tunel_y_orden_vencida(entorno):
     caso_id = crear_caso(entorno)
     c = ingresar(entorno, "op1")
@@ -469,6 +510,7 @@ def test_hallazgos_se_muestran_en_el_caso_y_en_objetivos(entorno):
     for url in (f"/casos/{caso_id}", f"/casos/{caso_id}/objetivos"):
         r = c.get(url)
         assert r.status_code == 200 and "CVE-2024-6387" in r.text and "NVD 8.1" in r.text and "sev-alta" in r.text
+    assert "<td>192.168.1.2</td>" in c.get(f"/casos/{caso_id}").text       # el caso dice de qué equipo es
 
 
 def test_un_solo_trabajo_por_caso():
@@ -481,6 +523,30 @@ def test_un_solo_trabajo_por_caso():
         gestor.lanzar(1, 1, "otro", lambda db, t: None, "/")
     gestor.lanzar(2, 1, "otro caso", lambda db, t: None, "/")
     liberar.set()
+
+
+def test_doble_clic_no_da_error(entorno, monkeypatch):
+    """El segundo pedido llega antes de que el primero aparezca como trabajo en curso."""
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    def ocupado(*a, **k):
+        raise ValueError("Ya hay un trabajo en curso en este caso: Detección de la red 192.168.1.0/24.")
+    monkeypatch.setattr(entorno.app.state.trabajos, "lanzar", ocupado)
+    r = _detectar(c, caso_id)
+    assert r.status_code == 200 and "Ya hay un trabajo en curso" in r.text
+
+
+def test_ctrl_d_en_la_consola_es_salir(entorno, capsys):
+    from app.cli import consola
+    caso_id = crear_caso(entorno)
+    _triage_hecho(entorno, caso_id)
+    db = entorno.db()
+
+    def ctrl_d(p=""):
+        raise EOFError
+    consola.bucle(db, db.get(Caso, caso_id), db.get(Usuario, 3), entrada=ctrl_d)
+    db.close()
+    assert "Error" not in capsys.readouterr().out
 
 
 def test_trabajo_ajeno_no_se_ve(entorno):

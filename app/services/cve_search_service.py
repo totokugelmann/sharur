@@ -2,12 +2,8 @@
 Sharur SAIC - app/services/cve_search_service.py
 
 Busqueda y verificacion de CVEs contra fuente autoritativa (NVD).
-
-Adaptado del search.py original de Sharur: mantiene el bloqueo de
-terminos de explotacion en las consultas (nunca se busca "exploit
-for CVE-XXXX", solo informacion descriptiva/de mitigacion), y
-agrega la verificacion estructurada contra la API de NVD que
-antes no existia.
+Solo se consultan descripciones y configuraciones afectadas, nunca
+informacion de explotacion.
 
 Estados posibles de una consulta (ver ESTADO_*):
   - verificado          la NVD respondio y el CVE existe.
@@ -17,7 +13,11 @@ Estados posibles de una consulta (ver ESTADO_*):
 
 Ademas de verificar un CVE por ID, busca CVEs por producto+version
 (buscar_cves_por_producto): es la via determinista; el LLM no tiene que
-recordar ningun identificador.
+recordar ningun identificador. Un CVE se acepta solo si una de sus
+configuraciones nombra el MISMO producto (no basta el fabricante: Tomcat
+no es Apache httpd) y la version cae en el rango. Como nmap y la NVD
+nombran distinto algunos productos ("Apache httpd" / http_server), la
+tabla EQUIVALENCIAS dice que buscar y que producto exigir.
 
 Este modulo NO decide si un hallazgo es valido: solo responde
 "¿este CVE existe, y que dice la fuente autoritativa sobre el?".
@@ -235,23 +235,77 @@ def version_afectada(version: str, cpe_match: dict) -> bool:
     return True
 
 
-def _coincide_producto(producto: str, cpe_match: dict) -> bool:
+# Nombre que da nmap (en minúsculas; vale también como comienzo, p. ej.
+# "microsoft sql server 2019") -> (término de búsqueda en la NVD, productos
+# CPE aceptados). La búsqueda de la NVD exige que cada palabra esté en la
+# descripción del CVE, y la NVD no dice "Apache httpd" sino "Apache HTTP Server".
+EQUIVALENCIAS: dict[str, tuple[str, frozenset[str]]] = {
+    "apache httpd": ("Apache HTTP Server", frozenset({"http_server"})),
+    "apache tomcat": ("Apache Tomcat", frozenset({"tomcat"})),
+    "microsoft iis httpd": ("Microsoft IIS", frozenset({"internet_information_services", "iis"})),
+    "microsoft sql server": ("Microsoft SQL Server", frozenset({"sql_server"})),
+    "openssh": ("OpenSSH", frozenset({"openssh"})),
+    "dropbear sshd": ("Dropbear", frozenset({"dropbear_ssh", "dropbear_ssh_server"})),
+    "vsftpd": ("vsftpd", frozenset({"vsftpd"})),
+    "proftpd": ("ProFTPD", frozenset({"proftpd"})),
+    "pure-ftpd": ("Pure-FTPd", frozenset({"pure-ftpd"})),
+    "samba smbd": ("Samba", frozenset({"samba"})),
+    "mysql": ("MySQL", frozenset({"mysql", "mysql_server"})),
+    "mariadb": ("MariaDB", frozenset({"mariadb"})),
+    "postgresql db": ("PostgreSQL", frozenset({"postgresql"})),
+    "nginx": ("nginx", frozenset({"nginx", "nginx_open_source", "nginx_plus"})),
+    "lighttpd": ("lighttpd", frozenset({"lighttpd"})),
+    "isc bind": ("BIND", frozenset({"bind"})),
+    "exim smtpd": ("Exim", frozenset({"exim"})),
+    "postfix smtpd": ("Postfix", frozenset({"postfix"})),
+    "dovecot imapd": ("Dovecot", frozenset({"dovecot"})),
+    "dovecot pop3d": ("Dovecot", frozenset({"dovecot"})),
+    "unrealircd": ("UnrealIRCd", frozenset({"unrealircd"})),
+    "distccd": ("distcc", frozenset({"distcc"})),
+    "squid http proxy": ("Squid", frozenset({"squid"})),
+    "miniupnpd": ("MiniUPnPd", frozenset({"miniupnpd"})),
+    "dnsmasq": ("dnsmasq", frozenset({"dnsmasq"})),
+    "cups": ("CUPS", frozenset({"cups"})),
+    "redis key-value store": ("Redis", frozenset({"redis"})),
+    "mongodb": ("MongoDB", frozenset({"mongodb"})),
+    "elasticsearch rest api": ("Elasticsearch", frozenset({"elasticsearch"})),
+    "jetty": ("Jetty", frozenset({"jetty"})),
+}
+
+
+def equivalencia(producto: str) -> tuple[str, Optional[frozenset[str]]]:
+    """(término de búsqueda, productos CPE aceptados) para el nombre que da nmap.
+    Sin equivalencia: se busca el nombre tal cual y se exige que el producto CPE aparezca en él."""
+    nombre = " ".join(producto.lower().split())
+    for clave, (termino, productos) in EQUIVALENCIAS.items():
+        if nombre == clave or nombre.startswith(clave + " "):
+            return termino, productos
+    return producto.strip(), None
+
+
+def _coincide_producto(producto: str, cpe_match: dict, productos_cpe: Optional[frozenset[str]] = None) -> bool:
+    """El cpeMatch nombra este producto. El fabricante solo no alcanza."""
     partes = cpe_match.get("criteria", "").split(":")
-    if len(partes) < 5:
+    if len(partes) < 5 or not partes[4]:
         return False
-    prod_l = producto.lower()
-    nombres = [partes[3].replace("_", " "), partes[4].replace("_", " ")]
-    return any(n and n in prod_l for n in nombres)
+    producto_cpe = partes[4].lower()
+    if productos_cpe is not None:
+        return producto_cpe in productos_cpe
+    nombre = producto_cpe.replace("_", " ")
+    return len(nombre) >= 3 and re.search(rf"(?<!\w){re.escape(nombre)}(?!\w)", producto.lower()) is not None
 
 
-def _cpe_coincidente(cve_data: dict, producto: str, version: str) -> Optional[dict]:
+def _cpe_coincidente(cve_data: dict, producto: str, version: str,
+                     productos_cpe: Optional[frozenset[str]] = None) -> Optional[dict]:
     """Devuelve el primer cpeMatch de NVD que afecta a 'producto version', o None."""
+    if productos_cpe is None:
+        productos_cpe = equivalencia(producto)[1]
     for conf in cve_data.get("configurations", []):
         for nodo in conf.get("nodes", []):
             for cm in nodo.get("cpeMatch", []):
                 if (
                     cm.get("vulnerable")
-                    and _coincide_producto(producto, cm)
+                    and _coincide_producto(producto, cm, productos_cpe)
                     and version_afectada(version, cm)
                 ):
                     return cm
@@ -301,6 +355,9 @@ class ResultadoBusquedaCVE:
     estado: str  # verificado | nvd_no_disponible
     cves: list[CveEncontrado]
     error: Optional[str] = None
+    total: Optional[int] = None      # CVE que afectan a esa versión (antes de quedarse con los de mayor CVSS)
+    termino: str = ""                # lo que se buscó en la NVD
+    incompleta: bool = False         # la NVD tenía más resultados que los que devuelve una consulta
 
 
 def buscar_cves_por_producto(
@@ -308,21 +365,23 @@ def buscar_cves_por_producto(
 ) -> ResultadoBusquedaCVE:
     """
     CVEs de NVD que afectan a 'producto version' (confirmado contra el
-    cpeMatch, no solo por mencion en el texto). Ordenados por CVSS.
+    cpeMatch, no solo por mencion en el texto). Ordenados por CVSS; se
+    devuelven los `max_resultados` de mayor CVSS y `total` dice cuántos había.
     """
     if not producto.strip() or not version.strip():
-        return ResultadoBusquedaCVE(estado=ESTADO_VERIFICADO, cves=[])
+        return ResultadoBusquedaCVE(estado=ESTADO_VERIFICADO, cves=[], total=0)
 
+    termino, productos_cpe = equivalencia(producto)
     data, error = _consultar_nvd(
-        {"keywordSearch": producto.strip(), "resultsPerPage": 2000}
+        {"keywordSearch": termino, "resultsPerPage": 2000}
     )
     if data is None:
-        return ResultadoBusquedaCVE(estado=ESTADO_NO_DISPONIBLE, cves=[], error=error)
+        return ResultadoBusquedaCVE(estado=ESTADO_NO_DISPONIBLE, cves=[], error=error, termino=termino)
 
     encontrados: list[CveEncontrado] = []
     for item in data.get("vulnerabilities", []):
         cve_data = item.get("cve", {})
-        cm = _cpe_coincidente(cve_data, producto, version)
+        cm = _cpe_coincidente(cve_data, producto, version, productos_cpe)
         if cm is not None:
             score, sev = _extraer_cvss(cve_data)
             encontrados.append(
@@ -333,4 +392,6 @@ def buscar_cves_por_producto(
             )
 
     encontrados.sort(key=lambda c: c.cvss_score or 0.0, reverse=True)
-    return ResultadoBusquedaCVE(estado=ESTADO_VERIFICADO, cves=encontrados[:max_resultados])
+    incompleta = (data.get("totalResults") or 0) > len(data.get("vulnerabilities", []))
+    return ResultadoBusquedaCVE(estado=ESTADO_VERIFICADO, cves=encontrados[:max_resultados],
+                                total=len(encontrados), termino=termino, incompleta=incompleta)

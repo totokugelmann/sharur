@@ -469,6 +469,7 @@ def test_hallazgos_se_muestran_en_el_caso_y_en_objetivos(entorno):
     for url in (f"/casos/{caso_id}", f"/casos/{caso_id}/objetivos"):
         r = c.get(url)
         assert r.status_code == 200 and "CVE-2024-6387" in r.text and "NVD 8.1" in r.text and "sev-alta" in r.text
+    assert "<td>192.168.1.2</td>" in c.get(f"/casos/{caso_id}").text       # el caso dice de qué equipo es
 
 
 def test_un_solo_trabajo_por_caso():

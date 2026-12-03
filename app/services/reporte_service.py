@@ -100,7 +100,7 @@ def _tabla_triage(dispositivos: list[Dispositivo]) -> str:
     )
 
 
-def _tabla_hallazgos(hallazgos: list[Hallazgo]) -> str:
+def _tabla_hallazgos(hallazgos: list[Hallazgo], equipos: dict) -> str:
     if not hallazgos:
         return "<p>No se registraron hallazgos en este caso.</p>"
     filas = []
@@ -108,6 +108,7 @@ def _tabla_hallazgos(hallazgos: list[Hallazgo]) -> str:
         nvd = f"CVSS {h.nvd_score}" if h.nvd_verificado and h.nvd_score is not None else "-"
         filas.append(
             "<tr>"
+            f"<td>{_e(equipos.get(h.dispositivo_id, '-'))}</td>"
             f"<td>{_e(h.severidad.value.upper())}</td>"
             f"<td>{_e(h.cve_id)}</td>"
             f"<td>{_e(nvd)}</td>"
@@ -117,9 +118,35 @@ def _tabla_hallazgos(hallazgos: list[Hallazgo]) -> str:
         )
     return (
         "<table><thead><tr>"
-        "<th>Severidad</th><th>CVE</th><th>NVD Score</th><th>Título</th><th>Cita de Evidencia</th>"
+        "<th>Equipo</th><th>Severidad</th><th>CVE</th><th>NVD Score</th><th>Título</th><th>Cita de Evidencia</th>"
         "</tr></thead><tbody>" + "".join(filas) + "</tbody></table>"
     )
+
+
+def _tabla_consultas_nvd(eventos: list[EventoAuditoria], equipos: dict) -> str:
+    """Qué se consultó a la NVD por cada puerto con producto y versión, y cuántos CVE afectan a esa versión."""
+    import json
+    filas = []
+    for e in eventos:
+        if e.tipo_evento != TipoEvento.ACCION_AUTORIZADA or not e.detalle_json:
+            continue
+        d = json.loads(e.detalle_json)
+        if not d.get("consulta_nvd"):
+            continue
+        registrados = len(d.get("registrados", []))
+        total = d.get("total", registrados)
+        nota = f"{total}" + (f" (se registran los {registrados} de mayor CVSS)" if total > registrados else "")
+        if d.get("incompleta"):
+            nota += " · la NVD tenía más resultados de los que devuelve una consulta"
+        filas.append(
+            f"<tr><td>{_e(equipos.get(e.dispositivo_id, '-'))}</td><td>{_e(d.get('puerto'))}/{_e(d.get('protocolo'))}</td>"
+            f"<td>{_e(d.get('producto'))} {_e(d.get('version'))}</td><td>{_e(d.get('termino'))}</td>"
+            f"<td>{_e(nota)}</td><td>{_fecha_hora(e.timestamp_iso)}</td></tr>")
+    if not filas:
+        return ""
+    return ("<p><strong>Consultas a la NVD</strong> (por cada puerto con producto y versión):</p>"
+            "<table><tr><th>Equipo</th><th>Puerto</th><th>Producto y versión (nmap)</th><th>Buscado en la NVD como</th>"
+            "<th>CVE que afectan a esa versión</th><th>Momento</th></tr>" + "".join(filas) + "</table>")
 
 
 def _tabla_auditoria(eventos: list[EventoAuditoria]) -> str:
@@ -128,6 +155,7 @@ def _tabla_auditoria(eventos: list[EventoAuditoria]) -> str:
         filas.append(
             "<tr>"
             f"<td>{e.secuencia:04d}</td>"
+            f"<td>{_fecha_hora(e.timestamp_iso)}</td>"
             f"<td>{_e(e.tipo_evento.value)}</td>"
             f"<td>{_e(e.actor_username)}</td>"
             f"<td>{_e(e.descripcion)}</td>"
@@ -136,7 +164,7 @@ def _tabla_auditoria(eventos: list[EventoAuditoria]) -> str:
         )
     return (
         "<table><thead><tr>"
-        "<th>#</th><th>Evento</th><th>Actor</th><th>Descripción</th><th>Hash Completo</th>"
+        "<th>#</th><th>Momento</th><th>Evento</th><th>Actor</th><th>Descripción</th><th>Hash Completo</th>"
         "</tr></thead><tbody>" + "".join(filas) + "</tbody></table>"
     )
 
@@ -178,11 +206,13 @@ def construir_html(db: Session, caso: Caso) -> str:
         .all()
     )
     
-    # Evidencia validada (CONFIRMADA o PROBABLE con CVE)
+    # Evidencia: lo que la NVD asocia al producto y la versión (CONFIRMADA)
     evidencia_dura = [h for h in hallazgos_todos if h.confianza == ConfianzaHallazgo.CONFIRMADA]
-    
-    # Sugerencias de la IA (PROBABLE o DESCARTADA)
-    sugerencias_ia = [h for h in hallazgos_todos if h.confianza != ConfianzaHallazgo.CONFIRMADA]
+    # Anexo: sugerencias del modelo con cita válida (PROBABLE). Las DESCARTADAS
+    # (cita que no está en la salida de nmap) no se listan: sólo se cuentan.
+    sugerencias_ia = [h for h in hallazgos_todos if h.confianza == ConfianzaHallazgo.PROBABLE]
+    descartadas = sum(1 for h in hallazgos_todos if h.confianza == ConfianzaHallazgo.DESCARTADA)
+    equipos = {d.id: d.identificador for d in dispositivos}
 
     eventos = (
         db.query(EventoAuditoria)
@@ -245,12 +275,14 @@ def construir_html(db: Session, caso: Caso) -> str:
 
 <h2>3. Evidencia Confirmada (Validada por NVD)</h2>
 <p><em>CVE que la NVD asocia al producto y la versión que informó nmap (regla CPE y rango de versiones).</em></p>
-{_tabla_hallazgos(evidencia_dura)}
+{_tabla_hallazgos(evidencia_dura, equipos)}
+{_tabla_consultas_nvd(eventos, equipos)}
 
 <div class="anexo">
 <h2>4. Anexo: Sugerencias Orientativas de la IA</h2>
 <p><em>Las siguientes observaciones las propuso el modelo de lenguaje local (LLM) y se presentan a modo de orientación para el perito, no como evidencia. Aunque citen la salida de nmap o nombren un CVE que existe en la NVD, no se verificó que se apliquen al equipo.</em></p>
-{_tabla_hallazgos(sugerencias_ia)}
+{_tabla_hallazgos(sugerencias_ia, equipos)}
+{f'<p><em>El modelo propuso además {descartadas} sugerencia(s) que se descartaron porque su cita no aparece en la salida de nmap; constan en la cadena de auditoría (hallazgo_descartado).</em></p>' if descartadas else ''}
 </div>
 
 <h2>5. Cadena de Auditoría ({verif['total_eventos']} eventos)</h2>

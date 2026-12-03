@@ -108,10 +108,11 @@
   <h2>Hallazgos</h2>
   {% if hallazgos %}
   <table>
-    <thead><tr><th>Título</th><th>Severidad</th><th>Confianza</th><th>CVE</th><th>Cita de evidencia</th></tr></thead>
+    <thead><tr><th>Equipo</th><th>Título</th><th>Severidad</th><th>Confianza</th><th>CVE</th><th>Cita de evidencia</th></tr></thead>
     <tbody>
     {% for h in hallazgos %}
       <tr>
+        <td>{{ h.dispositivo.identificador if h.dispositivo else '—' }}</td>
         <td>{{ h.titulo }}</td>
         <td><span class="sev sev-{{ h.severidad.value }}">{{ h.severidad.value }}</span></td>
         <td>{{ h.confianza.value }}</td>

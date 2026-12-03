@@ -219,7 +219,7 @@ def _analizar(caso_id: int, disp_id: int, ip: str, username: str, interfaz, db, 
     trabajo.etapa = f"Escaneando puertos y servicios de {ip} (nmap)"
     res = tools_service.run_nmap(db, caso_id, disp_id, username, ip, profile="obj_default", interfaz=interfaz)
     db.commit()
-    trabajo.resultado.update(ip=ip, estado_nmap=res.status, hash=res.evidence_hash,
+    trabajo.resultado.update(ip=ip, estado_nmap=res.status, hash=res.evidence_hash, archivo=res.evidence_path,
                              salida=(res.output or res.stderr or "")[:30000], hallazgos=0)
     if res.status not in ("ok", "error"):
         return

@@ -1,5 +1,9 @@
 """
 Sharur SAIC - app/services/tools_service.py
+
+Ejecuta arp-scan y nmap y los registra en la cadena. La salida de cada
+ejecución se guarda tal cual en evidence_storage/caso_N/ (evidencia_service):
+el evento lleva su SHA-256 y el archivo, que se comprueba con sha256sum.
 """
 
 import os
@@ -12,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import sha256_of_text
 from app.models.auditoria import TipoEvento
-from app.services import auditoria_service
+from app.services import auditoria_service, evidencia_service
 
 
 @dataclass
@@ -25,6 +29,7 @@ class ToolResult:
     duration_seconds: float
     timeout_seconds: int
     evidence_hash: str = ""
+    evidence_path: Optional[str] = None
 
 
 _SBIN = "/usr/local/sbin:/usr/sbin:/sbin"
@@ -101,19 +106,24 @@ def _ejecutar_auditada(
     timeout: int = 120
 ) -> ToolResult:
     resultado = _run_tool(command, tool_name, timeout=timeout)
-    
+    detalle = {"tool": tool_name, "command": command, "status": resultado.status}
+
+    if resultado.status != "not_found":
+        # El archivo es exactamente el texto que se hashea (salida + "\n" + errores).
+        ruta, hash_salida, error = evidencia_service.guardar(
+            db, caso_id, tool_name, resultado.output + "\n" + resultado.stderr)
+        resultado.evidence_hash, resultado.evidence_path = hash_salida, ruta
+        detalle["ruta_evidencia"] = ruta
+        if error:
+            detalle["error_evidencia"] = error
+    detalle["evidencia_hash"] = resultado.evidence_hash
+
     auditoria_service.registrar_evento(
         db, caso_id=caso_id, tipo_evento=TipoEvento.ACCION_AUTORIZADA,
         descripcion=f"Herramienta '{tool_name}' ejecutada (status={resultado.status}).",
         actor_username=username, dispositivo_id=dispositivo_id,
-        detalle={
-            "tool": tool_name, 
-            "command": command, 
-            "status": resultado.status, 
-            "evidencia_hash": resultado.evidence_hash
-        },
+        detalle=detalle,
     )
-    
     return resultado
 
 

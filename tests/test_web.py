@@ -324,6 +324,22 @@ def test_triage_completo_desde_la_web(entorno):
     assert "<td>eth0</td><td>192.168.1.31/24</td><td>192.168.1.0/24</td><td>192.168.1.1</td>" in informe
 
 
+def test_la_salida_de_arp_scan_y_nmap_queda_como_evidencia(entorno):
+    import hashlib
+    import json
+    caso_id = crear_caso(entorno)
+    _detectar(ingresar(entorno, "op1"), caso_id)
+    herramientas = [e for e in eventos(entorno, caso_id, TipoEvento.ACCION_AUTORIZADA) if "Herramienta" in e.descripcion]
+    assert len(herramientas) == 2
+    for evento, salida in zip(herramientas, (ARP, NMAP_RED)):
+        detalle = json.loads(evento.detalle_json)
+        with open(detalle["ruta_evidencia"], "rb") as fh:
+            contenido = fh.read()
+        assert contenido == (salida + "\n").encode()                       # salida + "\n" + errores (vacío)
+        assert hashlib.sha256(contenido).hexdigest() == detalle["evidencia_hash"]
+        assert f"caso_{caso_id}" in detalle["ruta_evidencia"]
+
+
 def test_detectar_rechaza_tunel_y_orden_vencida(entorno):
     caso_id = crear_caso(entorno)
     c = ingresar(entorno, "op1")

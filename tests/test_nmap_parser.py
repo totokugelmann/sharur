@@ -30,16 +30,10 @@ def test_servicio_sin_version():
     assert p[23].version == ""
 
 
-def test_scripts_se_asignan_al_puerto_y_el_ruido_se_descarta():
-    p = {x.puerto: x for x in parsear_nmap(SALIDA)}
-    assert any("ftp-anon" in e for e in p[21].extras)
-    assert not any("ssh-hostkey" in e for e in p[22].extras)
-    assert not any("ssl-cert" in e for e in p[80].extras)
-
-
-def test_no_arrastra_lineas_ajenas_al_ultimo_puerto():
-    p = {x.puerto: x for x in parsear_nmap(SALIDA)}
-    assert p[23].extras == []
+def test_las_lineas_de_scripts_y_la_mac_no_son_puertos():
+    p = parsear_nmap(SALIDA)
+    assert [x.puerto for x in p] == [21, 22, 80, 23]
+    assert p[0].linea == "21/tcp   open  ftp         vsftpd 2.3.4"
 
 
 def test_sin_puertos_abiertos():

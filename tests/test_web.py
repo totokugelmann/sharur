@@ -525,6 +525,30 @@ def test_un_solo_trabajo_por_caso():
     liberar.set()
 
 
+def test_doble_clic_no_da_error(entorno, monkeypatch):
+    """El segundo pedido llega antes de que el primero aparezca como trabajo en curso."""
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    def ocupado(*a, **k):
+        raise ValueError("Ya hay un trabajo en curso en este caso: Detección de la red 192.168.1.0/24.")
+    monkeypatch.setattr(entorno.app.state.trabajos, "lanzar", ocupado)
+    r = _detectar(c, caso_id)
+    assert r.status_code == 200 and "Ya hay un trabajo en curso" in r.text
+
+
+def test_ctrl_d_en_la_consola_es_salir(entorno, capsys):
+    from app.cli import consola
+    caso_id = crear_caso(entorno)
+    _triage_hecho(entorno, caso_id)
+    db = entorno.db()
+
+    def ctrl_d(p=""):
+        raise EOFError
+    consola.bucle(db, db.get(Caso, caso_id), db.get(Usuario, 3), entrada=ctrl_d)
+    db.close()
+    assert "Error" not in capsys.readouterr().out
+
+
 def test_trabajo_ajeno_no_se_ve(entorno):
     caso_id = crear_caso(entorno)
     c = ingresar(entorno, "op1")

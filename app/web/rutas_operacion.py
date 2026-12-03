@@ -42,6 +42,16 @@ def _trabajo_en_curso(request: Request, caso_id: int) -> bool:
     return trabajo is not None
 
 
+def _lanzar(request: Request, caso_id: int, usuario_id: int, titulo: str, funcion, volver: str):
+    """Lanza el trabajo. Con un doble clic, el segundo pedido encuentra el primero en curso y vuelve con un aviso."""
+    try:
+        trabajo = request.app.state.trabajos.lanzar(caso_id, usuario_id, titulo, funcion, volver_a=volver)
+    except ValueError as exc:
+        seguridad.avisar(request, f"{exc} Esperá a que termine.", "error")
+        return ir(volver)
+    return ir(f"/trabajos/{trabajo.id}")
+
+
 def _redes_de_trabajo(db: Session, caso_id: int) -> list[dict]:
     eventos = (db.query(EventoAuditoria)
                .filter_by(caso_id=caso_id, tipo_evento=TipoEvento.RED_DE_TRABAJO)
@@ -142,10 +152,8 @@ def detectar(caso_id: int, request: Request, formulario=Depends(leer_formulario)
         seguridad.avisar(request, f"Acción bloqueada: {motivo}", "error")
         return ir(volver)
 
-    trabajo = request.app.state.trabajos.lanzar(
-        caso.id, usuario.id, f"Detección de la red {interfaz.a_escanear}",
-        partial(_detectar, caso.id, caso.ordenes[0].id, usuario.username, interfaz), volver_a=volver)
-    return ir(f"/trabajos/{trabajo.id}")
+    return _lanzar(request, caso.id, usuario.id, f"Detección de la red {interfaz.a_escanear}",
+                   partial(_detectar, caso.id, caso.ordenes[0].id, usuario.username, interfaz), volver)
 
 
 @router.post("/casos/{caso_id}/triage/decidir")
@@ -282,10 +290,8 @@ def analizar(caso_id: int, disp_id: int, request: Request, formulario=Depends(le
         seguridad.avisar(request, f"Acción bloqueada: {motivo}", "error")
         return ir(volver)
 
-    trabajo = request.app.state.trabajos.lanzar(
-        caso.id, usuario.id, f"Escaneo y análisis de {disp.identificador}",
-        partial(_analizar, caso.id, disp.id, disp.identificador, usuario.username, interfaz.nombre), volver_a=volver)
-    return ir(f"/trabajos/{trabajo.id}")
+    return _lanzar(request, caso.id, usuario.id, f"Escaneo y análisis de {disp.identificador}",
+                   partial(_analizar, caso.id, disp.id, disp.identificador, usuario.username, interfaz.nombre), volver)
 
 
 # ── 3. Consola libre ────────────────────────────────────────────────

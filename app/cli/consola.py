@@ -101,7 +101,11 @@ def elegir_objetivo(db: Session, caso: Caso, usuario, entrada=input) -> Optional
         for n, d in enumerate(objetivos, 1):
             print(f"  [{n}] {_descripcion(d)}")
         while True:
-            valor = entrada(f"Elegí el objetivo [1-{len(objetivos)}] (Enter = 1, 'salir' para terminar): ").strip()
+            try:
+                valor = entrada(f"Elegí el objetivo [1-{len(objetivos)}] (Enter = 1, 'salir' para terminar): ").strip()
+            except EOFError:   # Ctrl+D: como 'salir'
+                print()
+                return None
             if valor.lower() in ("salir", "exit", "quit"):
                 return None
             if valor == "":
@@ -139,6 +143,9 @@ def _bucle(db: Session, caso: Caso, usuario, entrada) -> None:
         except KeyboardInterrupt:
             print("\n[i] Usá 'salir' para terminar.")
             continue
+        except EOFError:   # Ctrl+D: como 'salir'
+            print()
+            return
         if not comando:
             continue
         if comando.lower() in ("salir", "exit", "quit"):

@@ -384,6 +384,38 @@ def test_si_falla_el_analisis_el_escaneo_se_muestra_igual(entorno, monkeypatch):
     assert len(escaneos) == 1
 
 
+def test_sin_la_red_de_trabajo_no_se_escanea(entorno, monkeypatch):
+    caso_id = crear_caso(entorno)
+    c, ids = _triage_hecho(entorno, caso_id)
+    entorno.comandos.clear()
+    url = f"/casos/{caso_id}/objetivos/{ids['192.168.1.2']}/analizar"
+    monkeypatch.setattr(red_service, "interfaces", lambda: [TUN0])              # se desconectó eth0
+    r = c.post(url, data={"csrf": csrf(c, f"/casos/{caso_id}/objetivos")})
+    assert "La red de trabajo (eth0) no está conectada" in r.text and entorno.comandos == []
+    otra_red = red_service.Interfaz(**{**ETH0.a_dict(), "ip": "10.0.0.5", "red": "10.0.0.0/24", "a_escanear": "10.0.0.0/24"})
+    monkeypatch.setattr(red_service, "interfaces", lambda: [otra_red])          # eth0 está, pero en otra red
+    r = c.post(url, data={"csrf": csrf(c, f"/casos/{caso_id}/objetivos")})
+    assert "no está en la red que tiene ahora eth0" in r.text and entorno.comandos == []
+    assert not [e for e in eventos(entorno, caso_id, TipoEvento.ACCION_AUTORIZADA) if "Gating APROBADO" in e.descripcion]
+
+
+def test_si_el_escaneo_ve_otra_mac_no_se_analiza_y_vuelve_a_pendiente(entorno, monkeypatch):
+    caso_id = crear_caso(entorno)
+    c, ids = _triage_hecho(entorno, caso_id)
+    otra_mac = NMAP_OBJ.replace("PORT", "MAC Address: AA:BB:CC:00:00:99 (Otro)\nPORT")
+    real = tools_service._run_tool
+    monkeypatch.setattr(tools_service, "_run_tool", lambda command, tool_name, timeout=120: ToolResult(
+        **{**real(command, tool_name, timeout).__dict__, "output": otra_mac}))
+    llamadas = []
+    monkeypatch.setattr(analisis_ia_service, "analizar_evidencia", lambda *a, **k: llamadas.append(a) or [])
+    r = c.post(f"/casos/{caso_id}/objetivos/{ids['192.168.1.2']}/analizar", data={"csrf": csrf(c, f"/casos/{caso_id}/objetivos")})
+    assert "respondió con otra MAC" in r.text and llamadas == []
+    db = entorno.db()
+    assert db.get(Dispositivo, ids["192.168.1.2"]).estado.value == "pendiente"
+    db.close()
+    assert len(eventos(entorno, caso_id, TipoEvento.DISPOSITIVO_CAMBIO_MAC)) == 1
+
+
 def test_hallazgos_se_muestran_en_el_caso_y_en_objetivos(entorno):
     from app.models.hallazgo import ConfianzaHallazgo, Hallazgo, SeveridadHallazgo
     caso_id = crear_caso(entorno)

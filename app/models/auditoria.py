@@ -43,6 +43,7 @@ class TipoEvento(str, enum.Enum):
     INFORME_EXPORTADO = "informe_exportado"
     TRIAGE_DECISION = "triage_decision"
     RED_DE_TRABAJO = "red_de_trabajo"
+    DISPOSITIVO_CAMBIO_MAC = "dispositivo_cambio_mac"
 
 
 class EventoAuditoria(Base):

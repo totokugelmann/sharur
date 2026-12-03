@@ -132,6 +132,7 @@ Después hay que reiniciar la web.
 | Mensaje | Causa | Solución |
 |---|---|---|
 | `No inicies la web como root` | Se lanzó con sudo | Iniciarla con el usuario normal; `permisos_herramientas.sh` una vez |
+| `Sharur no puede escribir en estas rutas` / `No se pudo generar el informe: Permission denied` | `reports/`, `evidence_storage/` o `logs/` los creó la CLI vieja, que corría con sudo | Una sola vez: `sudo chown -R "$USER": reports logs evidence_storage` |
 | `hace falta HTTPS` | `WEB_HOST` distinto de 127.0.0.1 sin certificado | Sección 3 |
 | `Esta dirección no tiene acceso a Sharur` (403) | La PC no está en `WEB_REDES_PERMITIDAS` | Agregar la red institucional (nunca la del imputado) |
 | El navegador avisa que el certificado no es de confianza | Falta instalar `sharur-ca.crt` en esa PC, o cambió la IP de la notebook | Instalar la autoridad; volver a generar el certificado |

@@ -528,3 +528,42 @@ def test_interfaces_desde_ip_json():
     assert i["eth0"].red == "10.20.0.0/16" and i["eth0"].a_escanear == "10.20.0.0/24"   # red grande: se acota
     assert i["tap0"].a_escanear == "192.168.1.0/24" and i["tap0"].gateway is None and i["tap0"].capa2
     assert not i["tun0"].capa2
+
+
+# ── Errores al generar el informe y errores inesperados ─────────────
+def test_informe_que_no_se_puede_escribir_avisa_como_arreglarlo(entorno, monkeypatch):
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+
+    def sin_permiso(*a, **k):
+        raise PermissionError(13, "Permission denied", "./reports/informe_caso_1.pdf")
+    monkeypatch.setattr(reporte_service, "exportar_informe", sin_permiso)
+    r = c.post(f"/casos/{caso_id}/cerrar", data={"csrf": csrf(c, f"/casos/{caso_id}/cerrar"), "motivo": "Fin del procedimiento"})
+    assert r.status_code == 200 and "cerrado y sellado" in r.text      # el cierre queda firme igual
+    assert "No se pudo generar el informe" in r.text and "sudo chown -R" in r.text
+    r = c.post(f"/casos/{caso_id}/informe", data={"csrf": csrf(c, f"/casos/{caso_id}"), "formato": "pdf"})
+    assert r.status_code == 200 and "Permission denied" in r.text and "sudo chown -R" in r.text
+
+
+def test_error_inesperado_muestra_una_pagina_propia(entorno, monkeypatch):
+    caso_id = crear_caso(entorno)
+    c = ingresar(entorno, "op1")
+    monkeypatch.setattr(reporte_service, "informes_del_caso", lambda caso_id: 1 / 0)
+    r = TestClient(entorno.app, client=("127.0.0.1", 50000), raise_server_exceptions=False,
+                   cookies=c.cookies).get(f"/casos/{caso_id}")
+    assert r.status_code == 500 and "Error inesperado" in r.text and "terminal donde corre Sharur" in r.text
+    assert "ZeroDivisionError" not in r.text and r.headers["cache-control"] == "no-store"
+
+
+def test_carpetas_sin_permiso_al_iniciar(tmp_path):
+    from app.web.arranque import carpetas_sin_permiso, comando_para_arreglar
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "informe_caso_1_20261202_120000.html").write_text("x")
+    (tmp_path / "logs").mkdir()
+    ajenas = {str(reports), str(reports / "informe_caso_1_20261202_120000.html")}
+    sin_permiso = carpetas_sin_permiso([str(reports), str(tmp_path / "logs"), str(tmp_path / "no_existe")],
+                                       acceso=lambda ruta, modo: ruta not in ajenas)
+    assert set(sin_permiso) == ajenas
+    assert comando_para_arreglar(["./reports", "./evidence_storage/", "./logs"]) == \
+        'sudo chown -R "$USER": reports evidence_storage logs'

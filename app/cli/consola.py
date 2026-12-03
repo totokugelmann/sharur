@@ -147,6 +147,8 @@ def bucle(db: Session, caso: Caso, usuario, entrada=input) -> None:
         else:
             print(f"\n[i] Comando terminado: {res.status} ({res.duracion_segundos:.1f} s) · "
                   f"SHA-256 de la salida: {res.evidencia_hash}")
+            print(f"    Evidencia: {res.ruta_evidencia}" if res.ruta_evidencia else
+                  "    [!] No se pudo guardar el archivo de evidencia: el comando y su hash quedaron en la cadena.")
 
 
 def main(argv=None) -> int:

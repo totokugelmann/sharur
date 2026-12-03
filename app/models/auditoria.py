@@ -44,6 +44,7 @@ class TipoEvento(str, enum.Enum):
     TRIAGE_DECISION = "triage_decision"
     RED_DE_TRABAJO = "red_de_trabajo"
     DISPOSITIVO_CAMBIO_MAC = "dispositivo_cambio_mac"
+    NVD_NO_DISPONIBLE = "nvd_no_disponible"
 
 
 class EventoAuditoria(Base):

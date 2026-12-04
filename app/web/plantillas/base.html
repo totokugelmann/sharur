@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {% block refresco %}{% endblock %}
-  <title>{% block titulo %}Sharur{% endblock %} · Sharur</title>
+  <title>{% block titulo %}Kestrel{% endblock %} · Kestrel</title>
   <link rel="stylesheet" href="{{ url_for('estaticos', path='sharur.css') }}">
 </head>
 <body>
   <header class="barra">
-    <a class="marca" href="/">Sharur <span>SAIC</span></a>
+    <a class="marca" href="/">Kestrel <span>CIJ</span></a>
     {% if usuario %}
     <nav>
       {% if usuario.rol.value == 'admin' %}
@@ -38,6 +38,6 @@
     {% block contenido %}{% endblock %}
   </main>
 
-  <footer>Sharur {{ version }} · las acciones sobre un caso quedan en su cadena de auditoría</footer>
+  <footer>Kestrel {{ version }} · las acciones sobre un caso quedan en su cadena de auditoría</footer>
 </body>
 </html>

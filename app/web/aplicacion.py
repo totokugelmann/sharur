@@ -41,7 +41,7 @@ def crear_app(sesiones=None, config=None, trabajos=None) -> FastAPI:
         from app.models.base import SessionLocal
         sesiones = SessionLocal
 
-    app = FastAPI(title="Sharur", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="Kestrel", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config = config
     app.state.sesiones = sesiones
     app.state.trabajos = trabajos or GestorTrabajos(sesiones)
@@ -148,7 +148,7 @@ def _manejadores(app: FastAPI) -> None:
         logger.exception("Error inesperado en %s %s", request.method, request.url.path)
         respuesta = request.app.state.plantillas.TemplateResponse(request, "error.html", {
             "usuario": None, "csrf": "", "avisos": [], "titulo": "Error inesperado",
-            "mensaje": "No se pudo completar la acción. El detalle quedó en la terminal donde corre Sharur "
+            "mensaje": "No se pudo completar la acción. El detalle quedó en la terminal donde corre Kestrel "
                        "y en logs/: copialo si tenés que reportarlo.",
         }, status_code=500)
         respuesta.headers["Cache-Control"] = "no-store"

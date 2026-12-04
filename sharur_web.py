@@ -39,7 +39,7 @@ def _comprobar_base() -> bool:
         print("    Revisá que PostgreSQL esté funcionando y el DATABASE_URL del .env.")
         return False
     except ProgrammingError:
-        print("[!] La base no tiene el esquema de Sharur: python scripts/crear_esquema.py (base nueva) "
+        print("[!] La base no tiene el esquema de Kestrel: python scripts/crear_esquema.py (base nueva) "
               "o alembic upgrade head (base existente).")
         return False
     finally:
@@ -75,7 +75,7 @@ def main() -> int:
     carpetas = [s.REPORTS_DIR, s.EVIDENCE_STORAGE_DIR, s.LOG_DIR]
     malas = carpetas_sin_permiso(carpetas)
     if malas:
-        print("[!] Sharur no puede escribir en estas rutas (seguramente las creó la CLI cuando corría con sudo):")
+        print("[!] Kestrel no puede escribir en estas rutas (seguramente las creó la CLI cuando corría con sudo):")
         for ruta in malas:
             print(f"    {ruta}")
         print(f"    Arreglalo una sola vez con:  {comando_para_arreglar(carpetas)}")
@@ -99,7 +99,7 @@ def main() -> int:
 
     esquema = "https" if tls else "http"
     print("=" * 64)
-    print(f"  Sharur {s.APP_VERSION} · interfaz web")
+    print(f"  Kestrel {s.APP_VERSION} · interfaz web")
     print("=" * 64)
     if local:
         print(f"  Sólo desde esta notebook: {esquema}://127.0.0.1:{s.WEB_PUERTO}")

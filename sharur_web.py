@@ -28,8 +28,11 @@ def _comprobar_base() -> bool:
     from app.models.base import SessionLocal
     from app.models.usuario import RolUsuario, Usuario
 
+    from app.web.arranque import problema_de_migraciones, revisiones_de_la_base
+
     db = SessionLocal()
     try:
+        en_base = revisiones_de_la_base(db)
         admins = db.query(Usuario).filter(Usuario.rol == RolUsuario.ADMIN, Usuario.activo == True).count()  # noqa: E712
     except OperationalError as exc:
         print(f"[!] No se pudo conectar con la base de datos: {str(exc.orig).strip().splitlines()[0]}")
@@ -41,6 +44,12 @@ def _comprobar_base() -> bool:
         return False
     finally:
         db.close()
+    problema = problema_de_migraciones(RAIZ, en_base)
+    if problema:
+        print(f"[!] {problema[0]}")
+        for linea in problema[1:]:
+            print(f"    {linea}")
+        return False
     if admins == 0:
         print("[!] Todavía no hay ningún administrador: creálo con  python scripts/crear_admin.py")
     return True

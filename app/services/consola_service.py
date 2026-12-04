@@ -33,6 +33,7 @@ from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
+from app.cli import estilo
 from app.core.config import get_settings
 from app.models.auditoria import TipoEvento
 from app.services import auditoria_service, evidencia_service
@@ -205,8 +206,7 @@ def ejecutar_comando_consola(
                                        stderr=f"Binario '{binario}' no instalado.")
 
     # 5. Ejecución interactiva: la salida se muestra y se guarda
-    print(f"\n[Ejecutando: {comando_str}]")
-    print("[Presioná Ctrl+C para abortar el comando, o 'exit' si es una shell interactiva]")
+    print(estilo.inicio_salida(comando_str))
 
     inicio = time.time()
     status = "ok"
@@ -232,7 +232,7 @@ def ejecutar_comando_consola(
         if proceso.returncode != 0:
             status = "error"
     except KeyboardInterrupt:
-        print("\n[!] Comando abortado por el operador (Ctrl+C).")
+        print("\n" + estilo.info("Comando abortado por el operador (Ctrl+C)."))
         if proceso is not None:
             try:
                 proceso.terminate()
@@ -242,8 +242,9 @@ def ejecutar_comando_consola(
         status = "abortado"
     except Exception as exc:
         status = "error"
-        print(f"\n[!] Error al ejecutar: {exc}")
+        print("\n" + estilo.error(str(exc)))
 
+    print(estilo.fin_salida())
     duracion = time.time() - inicio
     stdout = "".join(stdout_capturado)
 

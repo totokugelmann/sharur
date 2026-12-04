@@ -135,6 +135,7 @@ def _validar_alta(db: Session, datos: dict) -> tuple[list[str], list[str], Usuar
     for campo, nombre in orden_service.CAMPOS_OBLIGATORIOS.items():
         if not datos[campo]:
             errores.append(f"Falta {nombre}.")
+    errores.extend(orden_service.errores_de_largo(datos))
     try:
         _, hasta = orden_service.validar_vigencia(datos["vigente_desde"], datos["vigente_hasta"])
         if hasta < reloj.hoy(db):
@@ -152,6 +153,7 @@ def _validar_alta(db: Session, datos: dict) -> tuple[list[str], list[str], Usuar
 def _form_alta(request, db, usuario, datos=None, errores=None, estado=200):
     return mostrar(request, "caso_nuevo.html", {
         "datos": datos or {}, "errores": errores or [], "operadores": _operadores_activos(db),
+        "limites": orden_service.LARGOS_MAXIMOS,
     }, usuario=usuario, estado=estado)
 
 

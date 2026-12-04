@@ -93,9 +93,20 @@ def _ya_guardado(db, caso_id, dispositivo_id, **campos) -> bool:
     return db.query(Hallazgo.id).filter_by(caso_id=caso_id, dispositivo_id=dispositivo_id, **campos).first() is not None
 
 
+# Largos de las columnas: en PostgreSQL un valor más largo hace fallar el
+# guardado (y con él la parte del modelo de todo el análisis).
+LARGO_TITULO = Hallazgo.__table__.c.titulo.type.length
+LARGO_COMANDO = Hallazgo.__table__.c.comando_ejecutado.type.length
+
+
+def _recortar(texto: str, largo: int) -> str:
+    texto = " ".join(str(texto).split())
+    return texto if len(texto) <= largo else texto[:largo - 1] + "…"
+
+
 def _registrar_hallazgo(db, *, cve_id, titulo, cita, descripcion, confianza, nvd_verificado, severidad):
     hallazgo = Hallazgo(
-        cve_id=cve_id, titulo=titulo, cita_evidencia=cita,
+        cve_id=cve_id, titulo=_recortar(titulo, LARGO_TITULO), cita_evidencia=cita,
         descripcion=descripcion, confianza=confianza,
         nvd_verificado=nvd_verificado, severidad=severidad,
     )
@@ -107,7 +118,8 @@ def _registrar_hallazgo(db, *, cve_id, titulo, cita, descripcion, confianza, nvd
 def _completar(db, h, *, caso_id, dispositivo_id, herramienta, resultado_tool, nvd_score):
     if h is not None and db:
         h.caso_id, h.dispositivo_id = caso_id, dispositivo_id
-        h.herramienta_origen, h.comando_ejecutado = herramienta, " ".join(resultado_tool.command)
+        h.herramienta_origen = herramienta
+        h.comando_ejecutado = _recortar(" ".join(resultado_tool.command), LARGO_COMANDO)
         h.evidencia_cruda_hash, h.nvd_score = resultado_tool.evidence_hash, nvd_score
         db.flush()
 
@@ -248,7 +260,8 @@ def analizar_evidencia(
         if cve_propuesto and cve_propuesto in cves_registrados:
             continue
 
-        titulo = propuesta.get("titulo", "Hallazgo sin titulo")
+        # Recortado antes de comparar: así se compara con lo que quedó guardado.
+        titulo = _recortar(propuesta.get("titulo") or "Hallazgo sin titulo", LARGO_TITULO)
         if _ya_guardado(db, caso_id, dispositivo_id, titulo=titulo, cita_evidencia=cita):
             continue  # la misma sugerencia de un analisis anterior de este equipo
         descripcion = propuesta.get("descripcion", "")

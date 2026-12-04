@@ -19,6 +19,37 @@ from app.models.orden import Orden
 from app.models.usuario import CasoOperador, RolUsuario, Usuario
 from app.services import auditoria_service, caso_service
 
+def _largo(modelo, campo: str):
+    return getattr(modelo.__table__.c[campo].type, "length", None)
+
+
+# Largo máximo de los campos de texto corto, tomado de las columnas: en
+# PostgreSQL un valor más largo hace fallar el alta entera ("DataError").
+NOMBRES_DE_CAMPOS = {
+    "numero_causa": (Caso, "El número de expediente"),
+    "numero_oficio": (Caso, "El número de oficio"),
+    "caratula": (Caso, "La carátula"),
+    "juzgado_interviniente": (Caso, "El juzgado interviniente"),
+    "fiscalia_interviniente": (Caso, "La fiscalía interviniente"),
+    "numero_orden": (Orden, "El número de la orden"),
+    "juez_firmante": (Orden, "El juez firmante"),
+    "imputado_identificacion": (Orden, "La identificación del imputado"),
+}
+LARGOS_MAXIMOS = {campo: _largo(modelo, campo) for campo, (modelo, _) in NOMBRES_DE_CAMPOS.items()}
+
+
+def errores_de_largo(*datos: dict) -> list[str]:
+    """Un aviso por cada campo que supera el largo de su columna."""
+    errores = []
+    for campo, maximo in LARGOS_MAXIMOS.items():
+        for d in datos:
+            valor = str(d.get(campo) or "").strip()
+            if maximo and len(valor) > maximo:
+                errores.append(f"{NOMBRES_DE_CAMPOS[campo][1]} puede tener hasta {maximo} caracteres "
+                               f"(tiene {len(valor)}).")
+    return errores
+
+
 CAMPOS_OBLIGATORIOS = {
     "numero_orden": "el número de la orden",
     "juez_firmante": "el juez firmante",
@@ -105,6 +136,9 @@ def crear_caso_con_orden(db: Session, datos_caso: dict, datos_orden: dict,
     con ValueError.
     """
     try:
+        largos = errores_de_largo(datos_caso, datos_orden)
+        if largos:
+            raise ValueError(" ".join(largos))
         operador = validar_operador(db, operador_id)
         validar_vigencia(datos_orden.get("vigente_desde"), datos_orden.get("vigente_hasta"))
 

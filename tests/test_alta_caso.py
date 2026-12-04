@@ -104,3 +104,19 @@ def test_no_se_puede_reasignar(db):
     caso = orden_service.crear_caso_con_orden(db, _caso(), _orden(), 2, "secre")
     with pytest.raises(ValueError, match="No se permite reasignar"):
         orden_service.asignar_operador(db, caso.id, 2, "secre")
+
+
+# ── Largo de los campos (en PostgreSQL un valor más largo hacía fallar el alta) ──
+def test_campos_demasiado_largos_se_avisan_antes_de_guardar():
+    from app.services.orden_service import LARGOS_MAXIMOS, errores_de_largo
+    assert LARGOS_MAXIMOS["numero_causa"] == 128 and LARGOS_MAXIMOS["juez_firmante"] == 256
+    errores = errores_de_largo({"numero_causa": "X" * 129, "caratula": "ok"}, {"juez_firmante": "J" * 300})
+    assert errores == ["El número de expediente puede tener hasta 128 caracteres (tiene 129).",
+                       "El juez firmante puede tener hasta 256 caracteres (tiene 300)."]
+    assert errores_de_largo({"numero_causa": "X" * 128}) == []
+
+
+def test_alta_con_un_campo_demasiado_largo_no_guarda_nada(db):
+    with pytest.raises(ValueError, match="hasta 128 caracteres"):
+        orden_service.crear_caso_con_orden(db, _caso(exp="X" * 200), _orden(), 2, "secre")
+    assert _nada_guardado(db)

@@ -282,3 +282,34 @@ def test_repetir_el_analisis_no_duplica_hallazgos():
     assert len(primera) == 2 and segunda == []
     assert db.query(Hallazgo).filter_by(caso_id=caso.id).count() == 2
     db.close()
+
+
+def test_titulo_largo_del_modelo_se_recorta_y_no_se_duplica():
+    """En PostgreSQL un título de más de 256 caracteres hacía fallar la parte del modelo de todo el análisis."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import app.models  # noqa: F401
+    from app.models.base import Base
+    from app.models.hallazgo import Hallazgo
+    from app.services import caso_service
+
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    db = sessionmaker(bind=eng)()
+    caso = caso_service.crear_caso(db, {"numero_causa": "EXP-T", "numero_oficio": "OF-T", "caratula": "",
+                                        "juzgado_interviniente": "", "fiscalia_interviniente": None,
+                                        "descripcion": None}, creado_por="secre")
+    db.commit()
+    tool = SimpleNamespace(status="ok", output=NMAP, command=["nmap"], evidence_hash="h" * 64)
+    largo = {"titulo": "T" * 300, "descripcion": "d", "severidad_sugerida": "baja",
+             "cita_evidencia": "22/tcp open  ssh     OpenSSH 4.7p1 Debian 8ubuntu1 (protocol 2.0)"}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(svc, "buscar_cves_por_producto", lambda p, v: ResultadoBusquedaCVE(ESTADO_VERIFICADO, []))
+        mp.setattr(svc, "proponer_hallazgos", lambda blob: ([largo], False))
+        h, = svc.analizar_evidencia(db, caso.id, "op", "nmap", tool)
+        db.commit()
+        assert svc.analizar_evidencia(db, caso.id, "op", "nmap", tool) == []     # reintento: no se duplica
+    assert len(h.titulo) == 256 and h.titulo.endswith("…")
+    assert db.query(Hallazgo).filter_by(caso_id=caso.id).count() == 1
+    db.close()

@@ -549,6 +549,17 @@ def test_ctrl_d_en_la_consola_es_salir(entorno, capsys):
     assert "Error" not in capsys.readouterr().out
 
 
+def test_alta_con_expediente_demasiado_largo(entorno):
+    c = ingresar(entorno, "secre")
+    assert 'name="numero_causa" maxlength="128"' in c.get("/casos/nuevo").text
+    datos = {"numero_causa": "X" * 200, "numero_oficio": "OF-L", "caratula": "", "juzgado_interviniente": "",
+             "fiscalia_interviniente": "", "numero_orden": "O-1", "juez_firmante": "Juez", "alcance": "Domicilio",
+             "imputado_identificacion": "Imp", "fundamento": "Art. 285", "vigente_desde": HOY.isoformat(),
+             "vigente_hasta": (HOY + timedelta(days=3)).isoformat(), "operador_id": "3"}
+    r = c.post("/casos/nuevo", data={"csrf": csrf(c, "/casos/nuevo"), **datos, "accion": "revisar"})
+    assert r.status_code == 400 and "puede tener hasta 128 caracteres (tiene 200)" in r.text
+
+
 def test_trabajo_ajeno_no_se_ve(entorno):
     caso_id = crear_caso(entorno)
     c = ingresar(entorno, "op1")

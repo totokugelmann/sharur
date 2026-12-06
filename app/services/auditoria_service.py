@@ -21,10 +21,35 @@ import hashlib
 import json
 from typing import Any, Dict, Optional
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.utils import utc_now
+from app.core import reloj
 from app.models.auditoria import EventoAuditoria, TipoEvento
+from app.models.caso import Caso, EstadoCaso
+
+# El evento que cierra el caso es el último que admite su cadena.
+_EVENTOS_DE_CIERRE = {TipoEvento.CASO_CERRADO_MANUAL, TipoEvento.CASO_CERRADO_AUTOMATICO}
+
+
+class CasoCerrado(ValueError):
+    """El caso está cerrado: su cadena quedó sellada con el hash final y no admite más eventos."""
+
+    def __init__(self, caso_id: int):
+        super().__init__(f"El caso {caso_id} está cerrado y sellado con su hash final: no admite más eventos.")
+        self.caso_id = caso_id
+
+
+def bloquear_caso(db: Session, caso_id: int) -> EstadoCaso:
+    """
+    Bloquea la fila del caso hasta el commit (SELECT ... FOR UPDATE) y
+    devuelve su estado confirmado. Quien llegue después espera y lee el
+    estado que dejó el primero.
+    """
+    estado = db.execute(select(Caso.estado).where(Caso.id == caso_id).with_for_update()).scalar_one_or_none()
+    if estado is None:
+        raise ValueError(f"El caso {caso_id} no existe.")
+    return estado
 
 
 def _calcular_hash_evento(
@@ -68,7 +93,24 @@ def registrar_evento(
     Debe llamarse dentro de la misma transaccion que la accion que
     se esta auditando cuando sea posible, para evitar huecos entre
     "la accion ocurrio" y "quedo registrada".
+
+    Concurrencia: antes de leer el ultimo evento se bloquea la fila del
+    caso (SELECT ... FOR UPDATE) hasta el commit. Dos escritores del
+    mismo caso (otra PC, otro hilo) se ponen en fila: el segundo espera,
+    lee el evento que el primero acaba de confirmar y encadena detras.
+    Sin el bloqueo, los dos tomaban la misma secuencia y el UNIQUE
+    (caso_id, secuencia) rechazaba al segundo, perdiendo su accion.
+    La hora es la del servidor de base de datos (app/core/reloj.py).
+
+    Caso cerrado: el hash final cubre la cantidad de eventos y el último
+    hash, así que un evento posterior lo invalidaría. Con el caso cerrado
+    sólo se acepta el propio evento de cierre; cualquier otro levanta
+    CasoCerrado (el estado se lee con la fila bloqueada).
     """
+    estado = bloquear_caso(db, caso_id)
+    if estado != EstadoCaso.ABIERTO and tipo_evento not in _EVENTOS_DE_CIERRE:
+        raise CasoCerrado(caso_id)
+
     ultimo_evento = (
         db.query(EventoAuditoria)
         .filter(EventoAuditoria.caso_id == caso_id)
@@ -79,7 +121,7 @@ def registrar_evento(
     siguiente_secuencia = (ultimo_evento.secuencia + 1) if ultimo_evento else 1
     hash_anterior = ultimo_evento.hash_evento if ultimo_evento else None
 
-    timestamp = utc_now()
+    timestamp = reloj.ahora_utc(db)
     timestamp_iso = timestamp.isoformat()
     detalle_json = json.dumps(detalle, sort_keys=True, ensure_ascii=False) if detalle else None
 

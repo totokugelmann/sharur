@@ -14,26 +14,42 @@ Principios:
 
 import logging
 import os
+import re
 from logging.handlers import TimedRotatingFileHandler
 
 from app.core.config import get_settings
 
 settings = get_settings()
 
-_SENSITIVE_KEYS = {"password", "token", "secret", "authorization", "access_token"}
+# Se ocultan los VALORES sensibles, no el mensaje entero: antes, un error de
+# PostgreSQL como "password authentication failed" quedaba como [REDACTED]
+# y no se sabía qué había pasado.
+_PATRONES_SENSIBLES = [
+    # Authorization: Bearer <token> / Basic <credenciales>
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+"), r"\1 [REDACTED]"),
+    # password=..., token: ..., 'secret': '...', "apiKey": "..."
+    (re.compile(r"(?i)\b(password|passwd|token|secret|authorization|access_token|api_?key)"
+                r"(['\"]?\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;}&]+)"), r"\1\2[REDACTED]"),
+    # postgresql://usuario:clave@servidor
+    (re.compile(r"(://[^:/\s@]+:)[^@\s/]+@"), r"\1[REDACTED]@"),
+]
+
+
+def redactar(texto: str) -> str:
+    for patron, reemplazo in _PATRONES_SENSIBLES:
+        texto = patron.sub(reemplazo, texto)
+    return texto
 
 
 class RedactSensitiveFilter(logging.Filter):
-    """Redacta valores de claves sensibles si aparecen en el mensaje formateado."""
+    """Oculta los valores sensibles (contraseñas, tokens, credenciales en URLs) del mensaje formateado."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         msg = record.getMessage()
-        lowered = msg.lower()
-        for key in _SENSITIVE_KEYS:
-            if key in lowered:
-                record.msg = "[REDACTED - posible contenido sensible en log]"
-                record.args = ()
-                break
+        limpio = redactar(msg)
+        if limpio != msg:
+            record.msg = limpio
+            record.args = ()
         return True
 
 

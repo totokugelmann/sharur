@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block titulo %}Nuevo caso{% endblock %}
+{% block contenido %}
+<h1>Nuevo caso y orden judicial</h1>
+
+{% if errores %}
+<div class="aviso aviso-error" role="alert">
+  <strong>Revisá estos datos:</strong>
+  <ul>{% for e in errores %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+{% if not operadores %}
+<section class="tarjeta">
+  <p><strong>No hay operadores activos.</strong> Pedile al administrador que cree uno antes de cargar el caso:
+  sin operador el caso no se puede operar, y la asignación no se puede hacer después.</p>
+</section>
+{% else %}
+<form method="post" action="/casos/nuevo" class="formulario">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="accion" value="revisar">
+
+  <section class="tarjeta">
+    <h2>Caso</h2>
+    <div class="grilla">
+      <label>Número de expediente <input name="numero_causa" maxlength="{{ limites.numero_causa }}" value="{{ datos.numero_causa or '' }}" required></label>
+      <label>Número de oficio <input name="numero_oficio" maxlength="{{ limites.numero_oficio }}" value="{{ datos.numero_oficio or '' }}" required></label>
+      <label>Carátula <span class="opcional">(opcional)</span><input name="caratula" maxlength="{{ limites.caratula }}" value="{{ datos.caratula or '' }}"></label>
+      <label>Juzgado interviniente <span class="opcional">(opcional)</span><input name="juzgado_interviniente" maxlength="{{ limites.juzgado_interviniente }}" value="{{ datos.juzgado_interviniente or '' }}"></label>
+      <label>Fiscalía interviniente <span class="opcional">(opcional)</span><input name="fiscalia_interviniente" maxlength="{{ limites.fiscalia_interviniente }}" value="{{ datos.fiscalia_interviniente or '' }}"></label>
+    </div>
+  </section>
+
+  <section class="tarjeta">
+    <h2>Orden judicial (Art. 285)</h2>
+    <div class="grilla">
+      <label>Número de la orden <input name="numero_orden" maxlength="{{ limites.numero_orden }}" value="{{ datos.numero_orden or '' }}" required></label>
+      <label>Juez firmante <input name="juez_firmante" maxlength="{{ limites.juez_firmante }}" value="{{ datos.juez_firmante or '' }}" required></label>
+      <label>Identificación del imputado <input name="imputado_identificacion" maxlength="{{ limites.imputado_identificacion }}" value="{{ datos.imputado_identificacion or '' }}" required></label>
+      <label>Vigente desde <input name="vigente_desde" type="date" value="{{ datos.vigente_desde or '' }}" required></label>
+      <label>Vigente hasta <input name="vigente_hasta" type="date" value="{{ datos.vigente_hasta or '' }}" required></label>
+    </div>
+    <label>Alcance descriptivo <span class="opcional">(por ejemplo, el domicilio)</span>
+      <textarea name="alcance" rows="2" required>{{ datos.alcance or '' }}</textarea></label>
+    <label>Fundamento legal de la medida
+      <textarea name="fundamento" rows="3" required>{{ datos.fundamento or '' }}</textarea></label>
+  </section>
+
+  <section class="tarjeta">
+    <h2>Operador asignado</h2>
+    <p class="nota">La asignación no se puede cambiar después.</p>
+    <label>Operador
+      <select name="operador_id" required>
+        <option value="">Elegí…</option>
+        {% for op in operadores %}
+        <option value="{{ op.id }}" {% if datos.operador_id == op.id|string %}selected{% endif %}>{{ op.username }}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </section>
+
+  <div class="acciones"><button type="submit" class="principal">Revisar antes de guardar</button></div>
+</form>
+{% endif %}
+{% endblock %}

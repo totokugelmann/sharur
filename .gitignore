@@ -15,6 +15,7 @@ venv/
 
 # Entorno / secretos
 .env
+certs/
 .env.*
 !.env.example
 
@@ -36,3 +37,5 @@ docker/.env
 # OS
 .DS_Store
 Thumbs.db
+calculo_hash/
+verificar_cadena.sh

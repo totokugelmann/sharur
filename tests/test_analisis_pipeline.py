@@ -124,9 +124,192 @@ def test_llm_caido_conserva_los_hallazgos_de_nvd(monkeypatch, entorno):
     assert len(svc.analizar_evidencia(None, 1, "op", "nmap", tool)) == 1
 
 
-def test_inventario_de_dispositivos():
-    arp = SimpleNamespace(output="10.0.0.1\t00:11:22:33:44:55\tTP-LINK TECHNOLOGIES\n10.0.0.9\taa:bb:cc:dd:ee:ff\t(Unknown)\n")
-    nm = SimpleNamespace(output="Nmap scan report for 10.0.0.1\n80/tcp open http\n")
-    inv = svc.identificar_dispositivos_red(None, 1, "op", arp, nm)
-    assert inv[0]["ip"] == "10.0.0.1" and inv[0]["tipo"] == "Router / equipo de red"
-    assert inv[1]["tipo"] == "Indeterminado"
+# ── Severidad, citas y CVE (correcciones del 30/11) ──────────────────
+NMAP_PUERTOS_PARECIDOS = (
+    "PORT     STATE SERVICE     VERSION\n"
+    "21/tcp   open  ftp         vsftpd 2.3.4\n"
+    "139/tcp  open  netbios-ssn Samba smbd 3.0.20-Debian\n"
+    "445/tcp  open  netbios-ssn Samba smbd 3.0.20-Debian\n"
+    "2121/tcp open  ftp         ProFTPD 1.3.1\n"
+)
+
+
+def _cves(mapa):
+    return lambda p, v: ResultadoBusquedaCVE(ESTADO_VERIFICADO, mapa.get(p, []))
+
+
+def test_severidad_de_un_cve_confirmado_sale_del_cvss(monkeypatch, entorno):
+    """Un CVE de CVSS 9.8 es CRITICA (antes quedaba INFORMATIVA)."""
+    from app.models.hallazgo import SeveridadHallazgo
+    guardados, tool = entorno
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", _cves(
+        {"vsftpd": [CveEncontrado("CVE-2011-2523", "backdoor", 9.8, "CRITICAL")]}))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([], False))
+    res = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert res[0].severidad == SeveridadHallazgo.CRITICA
+
+
+@pytest.mark.parametrize("score,etiqueta,esperada", [
+    (9.8, "CRITICAL", "critica"), (7.5, "HIGH", "alta"), (5.0, "MEDIUM", "media"),
+    (2.1, "LOW", "baja"), (None, "HIGH", "alta"), (None, None, "media"),
+])
+def test_severidad_desde_nvd(score, etiqueta, esperada):
+    assert svc.severidad_desde_nvd(score, etiqueta).value == esperada
+
+
+def test_la_cita_es_la_linea_exacta_del_puerto(monkeypatch, entorno):
+    """El CVE del puerto 2121 no toma la linea del 21 (antes se buscaba '21/tcp' en el texto)."""
+    guardados, tool = entorno
+    tool.output = NMAP_PUERTOS_PARECIDOS
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", _cves(
+        {"ProFTPD": [CveEncontrado("CVE-2011-4130", "d", 9.0, "CRITICAL")]}))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([], False))
+    res = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert res[0].cita.startswith("2121/tcp")
+
+
+def test_el_mismo_cve_en_dos_puertos_se_registra_una_vez(monkeypatch, entorno):
+    guardados, tool = entorno
+    tool.output = NMAP_PUERTOS_PARECIDOS
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", _cves(
+        {"Samba smbd": [CveEncontrado("CVE-2007-2447", "d", 6.0, "MEDIUM")]}))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([], False))
+    res = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert [h.cve_id for h in res] == ["CVE-2007-2447"]
+
+
+def test_la_sugerencia_del_2121_no_se_omite_por_el_21_confirmado(monkeypatch, entorno):
+    guardados, tool = entorno
+    tool.output = NMAP_PUERTOS_PARECIDOS
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", _cves(
+        {"vsftpd": [CveEncontrado("CVE-2011-2523", "d", 9.8, "CRITICAL")]}))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([
+        {"titulo": "FTP anonimo", "descripcion": "d", "severidad_sugerida": "media",
+         "cita_evidencia": "2121/tcp open  ftp         ProFTPD 1.3.1"},
+    ], False))
+    titulos = [h.titulo for h in svc.analizar_evidencia(None, 1, "op", "nmap", tool)]
+    assert "FTP anonimo" in titulos
+
+
+def test_un_cve_no_verificado_no_queda_en_el_hallazgo(monkeypatch, entorno):
+    guardados, tool = entorno
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", lambda p, v: ResultadoBusquedaCVE(ESTADO_VERIFICADO, []))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([{
+        "titulo": "x", "descripcion": "d", "severidad_sugerida": "alta",
+        "cita_evidencia": "22/tcp open  ssh     OpenSSH 4.7p1 Debian 8ubuntu1 (protocol 2.0)",
+        "cve_id": "CVE-2099-9999"}], False))
+    monkeypatch.setattr(svc, "verificar_cve_en_nvd", lambda c: SimpleNamespace(
+        existe=False, estado="no_existe", cvss_score=None, severidad_nvd=None, descripcion=""))
+    res = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert res[0].cve_id is None and res[0].confianza == ConfianzaHallazgo.PROBABLE
+
+
+def test_nvd_caida_al_verificar_el_cve_del_modelo_se_avisa(monkeypatch, entorno, capsys):
+    guardados, tool = entorno
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", lambda p, v: ResultadoBusquedaCVE(ESTADO_VERIFICADO, []))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([{
+        "titulo": "x", "descripcion": "d", "severidad_sugerida": "alta",
+        "cita_evidencia": "22/tcp open  ssh     OpenSSH 4.7p1 Debian 8ubuntu1 (protocol 2.0)",
+        "cve_id": "CVE-2008-5161"}], False))
+    monkeypatch.setattr(svc, "verificar_cve_en_nvd", lambda c: SimpleNamespace(
+        existe=False, estado=ESTADO_NO_DISPONIBLE, cvss_score=None, severidad_nvd=None, descripcion=""))
+    res = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert res[0].confianza == ConfianzaHallazgo.PROBABLE and "NVD no disponible" in res[0].descripcion
+    assert "no respondió" in capsys.readouterr().out
+
+
+# ── El modelo sólo sugiere (anexo); tipos de evento; sin duplicados (03/12) ──
+def test_cve_del_modelo_que_existe_en_la_nvd_queda_en_el_anexo(monkeypatch, entorno):
+    """Existir en la NVD no prueba que afecte a esa versión: sigue siendo una sugerencia."""
+    guardados, tool = entorno
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", lambda p, v: ResultadoBusquedaCVE(ESTADO_VERIFICADO, []))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([{
+        "titulo": "Log4Shell", "descripcion": "ver CVE-2021-44228 y CVE-2099-0001", "severidad_sugerida": "critica",
+        "cita_evidencia": "22/tcp open  ssh     OpenSSH 4.7p1 Debian 8ubuntu1 (protocol 2.0)",
+        "cve_id": "CVE-2021-44228"}], False))
+    monkeypatch.setattr(svc, "verificar_cve_en_nvd", lambda c: SimpleNamespace(
+        existe=True, estado=ESTADO_VERIFICADO, cvss_score=10.0, severidad_nvd="CRITICAL", descripcion="Apache Log4j2"))
+    h, = svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert h.confianza == ConfianzaHallazgo.PROBABLE and not h.nvd_verificado and h.cve_id == "CVE-2021-44228"
+    assert "no se verificó que afecte a esta versión" in h.descripcion
+    assert "CVE-2021-44228" in h.descripcion and "CVE-2099-0001" not in h.descripcion
+
+
+def test_tipos_de_evento_del_analisis(monkeypatch, entorno):
+    guardados, tool = entorno
+    tipos = []
+    monkeypatch.setattr(svc.auditoria_service, "registrar_evento", lambda db, **k: tipos.append(k["tipo_evento"].name))
+    monkeypatch.setattr(svc, "buscar_cves_por_producto", lambda p, v: (
+        ResultadoBusquedaCVE(ESTADO_VERIFICADO, [CveEncontrado("CVE-2011-2523", "d", 9.8, "CRITICAL")]) if p == "vsftpd"
+        else ResultadoBusquedaCVE(ESTADO_NO_DISPONIBLE, [], "503")))
+    monkeypatch.setattr(svc, "proponer_hallazgos", lambda blob: ([
+        {"titulo": "SSH viejo", "descripcion": "d", "severidad_sugerida": "baja",
+         "cita_evidencia": "22/tcp open  ssh     OpenSSH 4.7p1 Debian 8ubuntu1 (protocol 2.0)"},
+        {"titulo": "Inventado", "descripcion": "d", "severidad_sugerida": "baja", "cita_evidencia": "8080/tcp open http"},
+    ], False))
+    svc.analizar_evidencia(None, 1, "op", "nmap", tool)
+    assert tipos == ["ACCION_AUTORIZADA", "HALLAZGO_VALIDADO", "NVD_NO_DISPONIBLE", "ACCION_AUTORIZADA",
+                     "HALLAZGO_IA_PROPUESTO", "HALLAZGO_DESCARTADO"]
+
+
+def test_repetir_el_analisis_no_duplica_hallazgos():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import app.models  # noqa: F401
+    from app.models.base import Base
+    from app.models.hallazgo import Hallazgo
+    from app.services import caso_service
+
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    db = sessionmaker(bind=eng)()
+    caso = caso_service.crear_caso(db, {"numero_causa": "EXP-A", "numero_oficio": "OF-A", "caratula": "",
+                                        "juzgado_interviniente": "", "fiscalia_interviniente": None,
+                                        "descripcion": None}, creado_por="secre")
+    db.commit()
+    tool = SimpleNamespace(status="ok", output=NMAP, command=["nmap"], evidence_hash="h" * 64)
+    sugerencia = {"titulo": "SSH viejo", "descripcion": "d", "severidad_sugerida": "baja",
+                  "cita_evidencia": "22/tcp open  ssh     OpenSSH 4.7p1 Debian 8ubuntu1 (protocol 2.0)"}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(svc, "buscar_cves_por_producto", lambda p, v: ResultadoBusquedaCVE(
+            ESTADO_VERIFICADO, [CveEncontrado("CVE-2011-2523", "d", 9.8, "CRITICAL")] if p == "vsftpd" else []))
+        mp.setattr(svc, "proponer_hallazgos", lambda blob: ([sugerencia], False))
+        primera = svc.analizar_evidencia(db, caso.id, "op", "nmap", tool)
+        db.commit()
+        segunda = svc.analizar_evidencia(db, caso.id, "op", "nmap", tool)   # reintento
+        db.commit()
+    assert len(primera) == 2 and segunda == []
+    assert db.query(Hallazgo).filter_by(caso_id=caso.id).count() == 2
+    db.close()
+
+
+def test_titulo_largo_del_modelo_se_recorta_y_no_se_duplica():
+    """En PostgreSQL un título de más de 256 caracteres hacía fallar la parte del modelo de todo el análisis."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import app.models  # noqa: F401
+    from app.models.base import Base
+    from app.models.hallazgo import Hallazgo
+    from app.services import caso_service
+
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    db = sessionmaker(bind=eng)()
+    caso = caso_service.crear_caso(db, {"numero_causa": "EXP-T", "numero_oficio": "OF-T", "caratula": "",
+                                        "juzgado_interviniente": "", "fiscalia_interviniente": None,
+                                        "descripcion": None}, creado_por="secre")
+    db.commit()
+    tool = SimpleNamespace(status="ok", output=NMAP, command=["nmap"], evidence_hash="h" * 64)
+    largo = {"titulo": "T" * 300, "descripcion": "d", "severidad_sugerida": "baja",
+             "cita_evidencia": "22/tcp open  ssh     OpenSSH 4.7p1 Debian 8ubuntu1 (protocol 2.0)"}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(svc, "buscar_cves_por_producto", lambda p, v: ResultadoBusquedaCVE(ESTADO_VERIFICADO, []))
+        mp.setattr(svc, "proponer_hallazgos", lambda blob: ([largo], False))
+        h, = svc.analizar_evidencia(db, caso.id, "op", "nmap", tool)
+        db.commit()
+        assert svc.analizar_evidencia(db, caso.id, "op", "nmap", tool) == []     # reintento: no se duplica
+    assert len(h.titulo) == 256 and h.titulo.endswith("…")
+    assert db.query(Hallazgo).filter_by(caso_id=caso.id).count() == 1
+    db.close()

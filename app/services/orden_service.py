@@ -1,214 +1,170 @@
 """
 Sharur SAIC - app/services/orden_service.py
 
-Gestion de ordenes judiciales, su alcance de dispositivos, y el
-flujo de hallazgo casual (Art. 286 CPP Misiones).
+Alta de un caso con su orden judicial y su operador.
 
-Principio de diseno: nada de esto ejecuta acciones tecnicas. Solo
-administra el estado que despues gating_service usa para decidir
-si una accion tecnica se autoriza.
+El caso, la orden y la asignacion del operador se guardan en UNA sola
+transaccion (crear_caso_con_orden): si cualquier paso falla, no queda
+nada guardado. Un caso sin orden o sin operador no se puede operar, y
+como la asignacion no se puede cambiar despues, un alta a medias dejaba
+el caso inutilizable para siempre.
 """
-
-from datetime import datetime
-from typing import Optional
+from datetime import date, datetime
 
 from sqlalchemy.orm import Session
 
-from app.core.utils import normalize_target, utc_now
 from app.models.auditoria import TipoEvento
-from app.models.dispositivo import Dispositivo, EstadoDispositivo, TipoDispositivo
-from app.models.orden import EstadoOrden, Orden, PersonalAutorizado
-from app.services import auditoria_service, network_control
+from app.models.caso import Caso
+from app.models.orden import Orden
+from app.models.usuario import CasoOperador, RolUsuario, Usuario
+from app.services import auditoria_service, caso_service
+
+def _largo(modelo, campo: str):
+    return getattr(modelo.__table__.c[campo].type, "length", None)
 
 
-def crear_orden(db: Session, caso_id: int, datos: dict, actor_username: str) -> Orden:
-    orden = Orden(caso_id=caso_id, **datos, estado=EstadoOrden.VIGENTE)
+# Largo máximo de los campos de texto corto, tomado de las columnas: en
+# PostgreSQL un valor más largo hace fallar el alta entera ("DataError").
+NOMBRES_DE_CAMPOS = {
+    "numero_causa": (Caso, "El número de expediente"),
+    "numero_oficio": (Caso, "El número de oficio"),
+    "caratula": (Caso, "La carátula"),
+    "juzgado_interviniente": (Caso, "El juzgado interviniente"),
+    "fiscalia_interviniente": (Caso, "La fiscalía interviniente"),
+    "numero_orden": (Orden, "El número de la orden"),
+    "juez_firmante": (Orden, "El juez firmante"),
+    "imputado_identificacion": (Orden, "La identificación del imputado"),
+}
+LARGOS_MAXIMOS = {campo: _largo(modelo, campo) for campo, (modelo, _) in NOMBRES_DE_CAMPOS.items()}
+
+
+def errores_de_largo(*datos: dict) -> list[str]:
+    """Un aviso por cada campo que supera el largo de su columna."""
+    errores = []
+    for campo, maximo in LARGOS_MAXIMOS.items():
+        for d in datos:
+            valor = str(d.get(campo) or "").strip()
+            if maximo and len(valor) > maximo:
+                errores.append(f"{NOMBRES_DE_CAMPOS[campo][1]} puede tener hasta {maximo} caracteres "
+                               f"(tiene {len(valor)}).")
+    return errores
+
+
+CAMPOS_OBLIGATORIOS = {
+    "numero_orden": "el número de la orden",
+    "juez_firmante": "el juez firmante",
+    "alcance": "el alcance descriptivo",
+    "imputado_identificacion": "la identificación del imputado",
+    "fundamento": "el fundamento legal",
+}
+
+
+def _a_fecha(valor, nombre: str) -> date:
+    if isinstance(valor, date):
+        return valor
+    try:
+        return datetime.strptime(str(valor).strip(), "%Y-%m-%d").date()
+    except ValueError:
+        raise ValueError(f"La fecha de {nombre} no es válida (formato AAAA-MM-DD).")
+
+
+def validar_vigencia(desde, hasta) -> tuple[date, date]:
+    """Convierte y valida la ventana de la orden: la fecha final no puede ser anterior a la inicial."""
+    d = _a_fecha(desde, "inicio de vigencia")
+    h = _a_fecha(hasta, "fin de vigencia")
+    if h < d:
+        raise ValueError(
+            f"La vigencia termina ({h:%d/%m/%Y}) antes de empezar ({d:%d/%m/%Y}). Revisá las fechas del oficio."
+        )
+    return d, h
+
+
+def validar_operador(db: Session, usuario_id) -> Usuario:
+    """El usuario tiene que existir, tener rol de operador y estar activo."""
+    try:
+        usuario_id = int(usuario_id)
+    except (TypeError, ValueError):
+        raise ValueError("El ID del operador tiene que ser un número.")
+    usuario = db.get(Usuario, usuario_id)
+    if usuario is None:
+        raise ValueError(f"No existe un usuario con ID {usuario_id}.")
+    if usuario.rol != RolUsuario.OPERADOR:
+        raise ValueError(f"El usuario '{usuario.username}' no tiene rol de operador.")
+    if not usuario.activo:
+        raise ValueError(f"El usuario '{usuario.username}' está dado de baja.")
+    return usuario
+
+
+def crear_orden(db: Session, caso_id: int, datos: dict) -> Orden:
+    """Valida y agrega la orden a la sesión, sin confirmar: confirma quien llama."""
+    for campo, nombre in CAMPOS_OBLIGATORIOS.items():
+        if not str(datos.get(campo) or "").strip():
+            raise ValueError(f"La orden debe incluir {nombre}.")
+    desde, hasta = validar_vigencia(datos.get("vigente_desde"), datos.get("vigente_hasta"))
+
+    orden = Orden(
+        caso_id=caso_id,
+        numero_orden=datos["numero_orden"].strip(),
+        juez_firmante=datos["juez_firmante"].strip(),
+        alcance=datos["alcance"].strip(),
+        imputado_identificacion=datos["imputado_identificacion"].strip(),
+        fundamento=datos["fundamento"].strip(),
+        vigente_desde=desde,
+        vigente_hasta=hasta,
+    )
     db.add(orden)
     db.flush()
-
-    auditoria_service.registrar_evento(
-        db,
-        caso_id=caso_id,
-        tipo_evento=TipoEvento.ORDEN_CARGADA,
-        descripcion=f"Orden '{orden.numero_orden}' cargada.",
-        actor_username=actor_username,
-        detalle={"orden_id": orden.id, "numero_orden": orden.numero_orden},
-    )
-
-    network_control.inicializar_perimetro_caso(caso_id)
-
     return orden
 
 
-def prorrogar_orden(db: Session, orden: Orden, nueva_fecha_hasta: datetime, autorizada_por: str, actor_username: str) -> Orden:
-    orden.prorroga_hasta = nueva_fecha_hasta
-    orden.prorroga_autorizada_por = autorizada_por
-    orden.prorroga_fecha = utc_now()
-    orden.estado = EstadoOrden.PRORROGADA
+def asignar_operador(db: Session, caso_id: int, usuario_id, asignado_por: str) -> CasoOperador:
+    """Valida y agrega la asignación a la sesión, sin confirmar. No se permite reasignar."""
+    if db.query(CasoOperador).filter_by(caso_id=caso_id).first():
+        raise ValueError("Este caso ya tiene un operador asignado. No se permite reasignar.")
+    operador = validar_operador(db, usuario_id)
+    asignacion = CasoOperador(caso_id=caso_id, usuario_id=operador.id, asignado_por=asignado_por)
+    db.add(asignacion)
     db.flush()
-
-    auditoria_service.registrar_evento(
-        db,
-        caso_id=orden.caso_id,
-        tipo_evento=TipoEvento.ORDEN_CARGADA,
-        descripcion=f"Orden '{orden.numero_orden}' prorrogada hasta {nueva_fecha_hasta.isoformat()}.",
-        actor_username=actor_username,
-        detalle={"orden_id": orden.id, "autorizada_por": autorizada_por},
-    )
-    return orden
+    return asignacion
 
 
-def agregar_personal_autorizado(db: Session, orden: Orden, datos: dict, actor_username: str) -> PersonalAutorizado:
-    personal = PersonalAutorizado(orden_id=orden.id, **datos)
-    db.add(personal)
-    db.flush()
-
-    auditoria_service.registrar_evento(
-        db,
-        caso_id=orden.caso_id,
-        tipo_evento=TipoEvento.ORDEN_CARGADA,
-        descripcion=f"Personal autorizado agregado: {personal.username} ({personal.rol_funcional}).",
-        actor_username=actor_username,
-        detalle={"orden_id": orden.id, "personal_id": personal.id},
-    )
-    return personal
-
-
-def revocar_personal_autorizado(db: Session, personal: PersonalAutorizado, motivo: str, actor_username: str) -> PersonalAutorizado:
-    personal.revocado_en = utc_now()
-    personal.revocado_motivo = motivo
-    db.flush()
-
-    auditoria_service.registrar_evento(
-        db,
-        caso_id=personal.orden.caso_id,
-        tipo_evento=TipoEvento.ORDEN_CARGADA,
-        descripcion=f"Autorizacion revocada para {personal.username}: {motivo}",
-        actor_username=actor_username,
-        detalle={"personal_id": personal.id},
-    )
-    return personal
-
-
-def agregar_dispositivo(db: Session, orden: Orden, datos: dict, actor_username: str) -> Dispositivo:
-    identificador = datos["identificador"]
-    dispositivo = Dispositivo(
-        orden_id=orden.id,
-        estado=EstadoDispositivo.AUTORIZADO_ACTIVO,
-        identificador_normalizado=normalize_target(identificador),
-        **datos,
-    )
-    db.add(dispositivo)
-    db.flush()
-
-    auditoria_service.registrar_evento(
-        db,
-        caso_id=orden.caso_id,
-        tipo_evento=TipoEvento.DISPOSITIVO_AGREGADO,
-        descripcion=f"Dispositivo '{identificador}' agregado al alcance de la orden '{orden.numero_orden}'.",
-        actor_username=actor_username,
-        dispositivo_id=dispositivo.id,
-        detalle={"tipo": dispositivo.tipo.value, "identificador": identificador},
-    )
-
-    # Amplia el perimetro de red del caso si el identificador es IP/CIDR
-    network_control.permitir_destino(orden.caso_id, identificador)
-
-    # Si ademas se cargo un rango de red autorizado (dispositivo con
-    # IP dinamica, se escanea el rango para localizarlo), se habilita
-    # tambien ese rango en el perimetro -- sin esto, el allow-list
-    # bloquearia cualquier escaneo fuera de la IP puntual.
-    rango = datos.get("rango_red_autorizado")
-    if rango:
-        network_control.permitir_destino(orden.caso_id, rango)
-
-    return dispositivo
-
-
-def registrar_hallazgo_casual(
-    db: Session,
-    orden: Orden,
-    dispositivo_origen: Dispositivo,
-    datos: dict,
-    actor_username: str,
-) -> Dispositivo:
+def crear_caso_con_orden(db: Session, datos_caso: dict, datos_orden: dict,
+                         operador_id, creado_por: str) -> Caso:
     """
-    Registra un nuevo dispositivo detectado incidentalmente
-    durante una intervencion ya en curso (Art. 286). Queda en
-    estado PENDIENTE hasta que se aprueba expresamente -- el
-    gating lo bloquea mientras tanto (ver gating_service:
-    HALLAZGO_CASUAL_SIN_APROBAR).
+    Alta completa en una sola transacción: caso, orden, operador asignado y
+    sus eventos de auditoría. Si algo falla, se deshace todo y se informa
+    con ValueError.
     """
-    identificador = datos["identificador"]
-    dispositivo = Dispositivo(
-        orden_id=orden.id,
-        estado=EstadoDispositivo.PENDIENTE,
-        identificador_normalizado=normalize_target(identificador),
-        es_hallazgo_casual=True,
-        hallazgo_casual_origen_dispositivo_id=dispositivo_origen.id,
-        **datos,
-    )
-    db.add(dispositivo)
-    db.flush()
+    try:
+        largos = errores_de_largo(datos_caso, datos_orden)
+        if largos:
+            raise ValueError(" ".join(largos))
+        operador = validar_operador(db, operador_id)
+        validar_vigencia(datos_orden.get("vigente_desde"), datos_orden.get("vigente_hasta"))
 
-    auditoria_service.registrar_evento(
-        db,
-        caso_id=orden.caso_id,
-        tipo_evento=TipoEvento.HALLAZGO_CASUAL_DETECTADO,
-        descripcion=(
-            f"Hallazgo casual detectado: '{identificador}', originado desde "
-            f"dispositivo id={dispositivo_origen.id}. Pendiente de aprobacion expresa (Art. 286)."
-        ),
-        actor_username=actor_username,
-        dispositivo_id=dispositivo.id,
-        detalle={"dispositivo_origen_id": dispositivo_origen.id},
-    )
+        caso = caso_service.crear_caso(db, datos_caso, creado_por=creado_por)
+        orden = crear_orden(db, caso.id, datos_orden)
+        asignar_operador(db, caso.id, operador.id, asignado_por=creado_por)
 
-    return dispositivo
-
-
-def aprobar_hallazgo_casual(db: Session, dispositivo: Dispositivo, aprobado_por: str, actor_username: str) -> Dispositivo:
-    if not dispositivo.es_hallazgo_casual:
-        raise ValueError("El dispositivo no esta marcado como hallazgo casual.")
-
-    dispositivo.hallazgo_casual_aprobado_por = aprobado_por
-    dispositivo.hallazgo_casual_fecha_aprobacion = utc_now()
-    dispositivo.estado = EstadoDispositivo.AUTORIZADO_ACTIVO
-    db.flush()
-
-    auditoria_service.registrar_evento(
-        db,
-        caso_id=dispositivo.orden.caso_id,
-        tipo_evento=TipoEvento.HALLAZGO_CASUAL_APROBADO,
-        descripcion=f"Hallazgo casual sobre '{dispositivo.identificador}' aprobado por {aprobado_por}.",
-        actor_username=actor_username,
-        dispositivo_id=dispositivo.id,
-        detalle={"aprobado_por": aprobado_por},
-    )
-
-    network_control.permitir_destino(dispositivo.orden.caso_id, dispositivo.identificador)
-    if dispositivo.rango_red_autorizado:
-        network_control.permitir_destino(dispositivo.orden.caso_id, dispositivo.rango_red_autorizado)
-
-    return dispositivo
-
-
-def excluir_dispositivo(db: Session, dispositivo: Dispositivo, motivo: str, actor_username: str) -> Dispositivo:
-    dispositivo.estado = EstadoDispositivo.EXCLUIDO
-    db.flush()
-
-    auditoria_service.registrar_evento(
-        db,
-        caso_id=dispositivo.orden.caso_id,
-        tipo_evento=TipoEvento.DISPOSITIVO_AGREGADO,
-        descripcion=f"Dispositivo '{dispositivo.identificador}' excluido del alcance: {motivo}",
-        actor_username=actor_username,
-        dispositivo_id=dispositivo.id,
-        detalle={"motivo": motivo},
-    )
-
-    network_control.revocar_destino(dispositivo.orden.caso_id, dispositivo.identificador)
-    if dispositivo.rango_red_autorizado:
-        network_control.revocar_destino(dispositivo.orden.caso_id, dispositivo.rango_red_autorizado)
-
-    return dispositivo
+        auditoria_service.registrar_evento(
+            db, caso_id=caso.id, tipo_evento=TipoEvento.ORDEN_CARGADA,
+            descripcion=(f"Orden {orden.numero_orden} cargada (vigencia {orden.vigente_desde:%d/%m/%Y} "
+                         f"al {orden.vigente_hasta:%d/%m/%Y}); operador asignado: {operador.username}."),
+            actor_username=creado_por,
+            detalle={
+                "numero_orden": orden.numero_orden, "juez_firmante": orden.juez_firmante,
+                "alcance": orden.alcance, "imputado_identificacion": orden.imputado_identificacion,
+                "fundamento": orden.fundamento,
+                "vigente_desde": orden.vigente_desde.isoformat(), "vigente_hasta": orden.vigente_hasta.isoformat(),
+                "operador_asignado": operador.username,
+            },
+        )
+        db.commit()
+        db.refresh(caso)
+        return caso
+    except ValueError:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise ValueError(f"No se pudo guardar el caso; no quedó nada registrado ({type(exc).__name__}).") from exc

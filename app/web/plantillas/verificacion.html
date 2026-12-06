@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block titulo %}Verificación {{ caso.numero_causa }}{% endblock %}
+{% block contenido %}
+<div class="encabezado">
+  <h1>Verificación del caso #{{ caso.id }} · {{ caso.numero_causa }}</h1>
+  <a class="boton" href="/casos/{{ caso.id }}">Volver al caso</a>
+</div>
+<p class="nota">Recalculado ahora ({{ momento|fecha_hora }}) con lo que hay en la base.</p>
+
+<section class="tarjeta">
+  <h2>Cadena de auditoría</h2>
+  {% if cadena.integra %}
+    <div class="resultado bien">Íntegra · {{ cadena.total_eventos }} eventos</div>
+  {% else %}
+    <div class="resultado mal">ALTERADA · primer evento alterado: #{{ cadena.primer_evento_alterado }}</div>
+  {% endif %}
+  <p>{{ cadena.detalle }}</p>
+</section>
+
+<section class="tarjeta">
+  <h2>Hash final del caso</h2>
+  {% if final %}
+    {% if final.coincide %}
+      <div class="resultado bien">Coincide con el guardado al cerrar</div>
+    {% else %}
+      <div class="resultado mal">NO coincide: el caso cambió después del cierre</div>
+    {% endif %}
+    <dl class="datos">
+      <dt>Guardado al cerrar</dt><dd><code class="hash">{{ final.guardado }}</code></dd>
+      <dt>Recalculado ahora</dt><dd><code class="hash">{{ final.recalculado }}</code></dd>
+    </dl>
+    <p class="nota">Este es el valor que se informa al juzgado por oficio: cualquiera puede recalcularlo y compararlo.</p>
+  {% else %}
+    <p>El caso sigue abierto: el hash final se calcula al cerrarlo.</p>
+  {% endif %}
+</section>
+
+<section class="tarjeta">
+  <h2>Archivos de evidencia</h2>
+  {% if not archivos %}
+    <p>Todavía no hay salidas de herramientas ni de la consola registradas.</p>
+  {% else %}
+    {% if problemas %}
+      <div class="resultado mal">{{ problemas|length }} con problemas · {{ integros }} íntegro(s) de {{ archivos|length }}</div>
+    {% else %}
+      <div class="resultado bien">{{ integros }} íntegro(s) de {{ archivos|length }}</div>
+    {% endif %}
+    <p class="nota">Se recalcula el SHA-256 de cada archivo de <code>evidence_storage/</code> y se compara con el que quedó
+       en la cadena (y, por ella, en el hash final).</p>
+    <table>
+      <thead><tr><th>Evento</th><th>Archivo</th><th>Estado</th><th>SHA-256 en la cadena</th></tr></thead>
+      <tbody>
+      {% for a in archivos %}
+        <tr>
+          <td>#{{ a.secuencia }}</td>
+          <td><code>{{ a.nombre }}</code><br><span class="nota">{{ a.descripcion }}</span></td>
+          <td>{% if a.estado == 'íntegro' %}<span class="estado bien">{{ a.estado }}</span>
+              {% elif a in problemas %}<span class="estado mal">{{ a.estado }}</span>
+              {% else %}<span class="estado">{{ a.estado }}</span>{% endif %}
+              {% if a.detalle %}<br><span class="nota">{{ a.detalle }}</span>{% endif %}</td>
+          <td><code class="hash corto" title="{{ a.hash_registrado }}">{{ a.hash_registrado[:12] }}…</code></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</section>
+{% endblock %}

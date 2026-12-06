@@ -9,15 +9,15 @@ pasado rompe la cadena de hashes de todos los eventos
 posteriores, haciendo la alteracion detectable -- propiedad
 central para que el registro sea defendible como prueba.
 
-Este modelo registra TODO: acciones exitosas, acciones
-rechazadas por el gating, cambios de alcance, cese, notificacion,
-cierre. Ver services/auditoria_service.py para la logica de
-encadenado y verificacion.
+Este modelo registra TODO: alta del caso y la orden, red de trabajo,
+triage, acciones autorizadas y rechazadas (gating y consola),
+hallazgos, informes y cierre. Ver services/auditoria_service.py para
+la logica de encadenado y verificacion.
 """
 
 import enum
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy import DDL, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint, event
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.utils import utc_now
@@ -25,6 +25,9 @@ from app.models.base import Base
 
 
 class TipoEvento(str, enum.Enum):
+    # HALLAZGO_CASUAL_*, CESE_EJECUTADO, NOTIFICACION_GENERADA, SESION_CORTADA y
+    # CASO_CERRADO_AUTOMATICO no se usan: quedan porque PostgreSQL no permite
+    # quitar valores de un enum y las bases existentes los tienen.
     CASO_CREADO = "caso_creado"
     ORDEN_CARGADA = "orden_cargada"
     DISPOSITIVO_AGREGADO = "dispositivo_agregado"
@@ -41,10 +44,21 @@ class TipoEvento(str, enum.Enum):
     CASO_CERRADO_MANUAL = "caso_cerrado_manual"
     CASO_CERRADO_AUTOMATICO = "caso_cerrado_automatico"
     INFORME_EXPORTADO = "informe_exportado"
+    TRIAGE_DECISION = "triage_decision"
+    RED_DE_TRABAJO = "red_de_trabajo"
+    DISPOSITIVO_CAMBIO_MAC = "dispositivo_cambio_mac"
+    NVD_NO_DISPONIBLE = "nvd_no_disponible"
 
 
 class EventoAuditoria(Base):
     __tablename__ = "eventos_auditoria"
+
+    # ── D-03: Restricción de unicidad ─────────────────────────────
+    # Evita que dos procesos concurrentes (ej. 10 escritores) guarden
+    # la misma secuencia para el mismo caso.
+    __table_args__ = (
+        UniqueConstraint('caso_id', 'secuencia', name='uq_auditoria_caso_secuencia'),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
 
@@ -81,3 +95,22 @@ class EventoAuditoria(Base):
     hash_evento: Mapped[str] = mapped_column(String(64), index=True)
 
     caso: Mapped["Caso"] = relationship(back_populates="eventos_auditoria")
+
+
+# ── Tabla append-only (sólo PostgreSQL) ───────────────────────────
+# Mismo SQL que la migración 71e617bdef26. Se declara también acá para
+# que una base nueva creada desde los modelos (scripts/crear_esquema.py)
+# nazca con la protección, sin depender de recorrer las migraciones.
+event.listen(EventoAuditoria.__table__, "after_create", DDL("""
+    CREATE OR REPLACE FUNCTION prevent_audit_modification()
+    RETURNS trigger AS $$
+    BEGIN
+        RAISE EXCEPTION 'La tabla de auditoria es append-only. No se permite UPDATE ni DELETE.';
+    END;
+    $$ LANGUAGE plpgsql;
+""").execute_if(dialect="postgresql"))
+event.listen(EventoAuditoria.__table__, "after_create", DDL("""
+    CREATE TRIGGER trg_prevent_audit_modification
+    BEFORE UPDATE OR DELETE ON eventos_auditoria
+    FOR EACH ROW EXECUTE FUNCTION prevent_audit_modification();
+""").execute_if(dialect="postgresql"))

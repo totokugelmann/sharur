@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% block refresco %}{% endblock %}
+  <title>{% block titulo %}Kestrel{% endblock %} · Kestrel</title>
+  <link rel="stylesheet" href="{{ url_for('estaticos', path='sharur.css') }}">
+</head>
+<body>
+  <header class="barra">
+    <a class="marca" href="/">Kestrel <span>CIJ</span></a>
+    {% if usuario %}
+    <nav>
+      {% if usuario.rol.value == 'admin' %}
+        <a href="/usuarios">Usuarios</a>
+      {% elif usuario.rol.value == 'secretario' %}
+        <a href="/casos">Casos</a>
+        <a href="/casos/nuevo">Nuevo caso</a>
+      {% else %}
+        <a href="/casos">Mis casos</a>
+      {% endif %}
+    </nav>
+    <div class="quien">
+      <span>{{ usuario.username }} · {{ usuario.rol.value }}</span>
+      <form method="post" action="/salir">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="enlace" type="submit">Salir</button>
+      </form>
+    </div>
+    {% endif %}
+  </header>
+
+  <main>
+    {% for aviso in avisos %}
+      <div class="aviso aviso-{{ aviso.tipo }}" role="status">{{ aviso.texto }}</div>
+    {% endfor %}
+    {% block contenido %}{% endblock %}
+  </main>
+
+  <footer>Kestrel {{ version }} · las acciones sobre un caso quedan en su cadena de auditoría</footer>
+</body>
+</html>

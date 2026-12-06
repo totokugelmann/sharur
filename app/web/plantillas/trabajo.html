@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block refresco %}{% if trabajo.en_curso %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block titulo %}{{ trabajo.titulo }}{% endblock %}
+{% block contenido %}
+<h1>{{ trabajo.titulo }}</h1>
+<section class="tarjeta">
+  {% if trabajo.en_curso %}
+    <p><strong>{{ trabajo.etapa }}</strong> · {{ trabajo.segundos }} s</p>
+    <div class="progreso" aria-hidden="true"><div></div></div>
+    <p class="nota">Esta página se actualiza sola. Podés salir: el trabajo sigue y queda en la cadena del caso.</p>
+  {% elif trabajo.estado == 'error' %}
+    <div class="resultado mal">No se pudo terminar</div>
+    <p>{{ trabajo.error }}</p>
+    <p class="nota">Lo que se llegó a registrar está en la auditoría del caso.</p>
+  {% else %}
+    <div class="resultado bien">Terminado en {{ trabajo.segundos }} s</div>
+    {% set r = trabajo.resultado %}
+    {% if r.detectados is defined %}
+      <p>{{ r.detectados }} equipo(s) detectado(s); {{ r.pendientes }} pendiente(s) de decisión.</p>
+    {% endif %}
+    {% if r.aviso %}<div class="aviso aviso-info">{{ r.aviso }}</div>{% endif %}
+    {% if r.estado_nmap is defined %}
+      <p>nmap: <strong>{{ r.estado_nmap }}</strong> · SHA-256 de la salida <code class="hash">{{ r.hash }}</code></p>
+      {% if r.archivo %}<p class="nota">Salida guardada en <code>{{ r.archivo }}</code> (se comprueba con <code>sha256sum</code>).</p>{% endif %}
+      <p>{{ r.hallazgos }} hallazgo(s) nuevo(s) registrado(s).</p>
+      {% if r.salida %}<details><summary>Salida de nmap</summary><pre class="salida">{{ r.salida }}</pre></details>{% endif %}
+    {% endif %}
+  {% endif %}
+  <div class="acciones"><a class="boton {{ '' if trabajo.en_curso else 'principal' }}" href="{{ trabajo.volver_a }}">Continuar</a></div>
+</section>
+{% endblock %}

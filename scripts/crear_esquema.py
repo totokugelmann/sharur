@@ -38,7 +38,7 @@ def main() -> int:
         if "alembic_version" in existentes:
             with engine.connect() as c:
                 version = c.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        print(f"[i] La base ya tiene el esquema de Sharur ({len(existentes & propias)} tablas"
+        print(f"[i] La base ya tiene el esquema de Kestrel ({len(existentes & propias)} tablas"
               f"{', revisión ' + version if version else ', sin versión de Alembic'}). No se modificó nada.")
         print("    Para actualizarla: alembic upgrade head")
         return 1

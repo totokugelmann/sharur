@@ -73,7 +73,7 @@ def problema_de_migraciones(raiz: str, en_base: Optional[list[str]]) -> Optional
     conocidas = {r.revision for r in _scripts(raiz).walk_revisions()}
     actual = ", ".join(en_base)
     if all(r in conocidas for r in en_base):
-        return [f"La base está en la revisión {actual} y esta versión de Sharur necesita {esperada}.",
+        return [f"La base está en la revisión {actual} y esta versión de Kestrel necesita {esperada}.",
                 "Actualizala con:  source venv/bin/activate && alembic upgrade head"]
     return [f"La base está en la revisión {actual}, que este código no conoce (necesita {esperada}).",
-            "La base es de una versión más nueva de Sharur: actualizá el código con  git pull"]
+            "La base es de una versión más nueva de Kestrel: actualizá el código con  git pull"]

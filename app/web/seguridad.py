@@ -86,8 +86,8 @@ class RedesPermitidas:
             cliente = (scope.get("client") or ("", 0))[0]
             if not ip_permitida(cliente, self.redes):
                 if scope["type"] == "http":
-                    cuerpo = ("<!doctype html><meta charset=utf-8><title>Sharur</title>"
-                              "<p>Esta dirección no tiene acceso a Sharur.</p>").encode()
+                    cuerpo = ("<!doctype html><meta charset=utf-8><title>Kestrel</title>"
+                              "<p>Esta dirección no tiene acceso a Kestrel.</p>").encode()
                     await send({"type": "http.response.start", "status": 403, "headers": [
                         (b"content-type", b"text/html; charset=utf-8"),
                         (b"content-length", str(len(cuerpo)).encode())]})

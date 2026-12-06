@@ -64,7 +64,7 @@ def abrir(caso_id: int, usuario: str, preferida: str = "", lanzar=subprocess.Pop
     """Abre la terminal con la consola del caso. Devuelve el comando usado."""
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         raise RuntimeError("La web no está corriendo dentro del escritorio de la notebook: no hay una pantalla "
-                           "donde abrir la terminal. Iniciá Sharur desde la sesión gráfica.")
+                           "donde abrir la terminal. Iniciá Kestrel desde la sesión gráfica.")
     terminal = elegir_terminal(preferida)
     if terminal is None:
         raise RuntimeError("No se encontró ninguna terminal instalada (por ejemplo qterminal o xterm). "

@@ -139,7 +139,7 @@ def _bucle(db: Session, caso: Caso, usuario, entrada) -> None:
     print("    'cambiar' para elegir otro objetivo, 'salir' para terminar.")
     while True:
         try:
-            comando = entrada(f"\nsharur({target})> ").strip()
+            comando = entrada(f"\nkestrel({target})> ").strip()
         except KeyboardInterrupt:
             print("\n[i] Usá 'salir' para terminar.")
             continue
@@ -179,7 +179,7 @@ def _bucle(db: Session, caso: Caso, usuario, entrada) -> None:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Consola libre de Sharur para un caso.")
+    parser = argparse.ArgumentParser(description="Consola libre de Kestrel para un caso.")
     parser.add_argument("--caso", type=int, required=True)
     parser.add_argument("--usuario", required=True)
     args = parser.parse_args(argv)
@@ -190,7 +190,7 @@ def main(argv=None) -> int:
     # Cerrar la ventana de la terminal manda SIGHUP: así igual se borra la marca de consola abierta.
     signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))
     print("=" * 60)
-    print(f"  SHARUR · CONSOLA LIBRE · caso #{args.caso}")
+    print(f"  KESTREL · CONSOLA LIBRE · caso #{args.caso}")
     print("=" * 60)
     db = SessionLocal()
     try:

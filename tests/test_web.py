@@ -727,7 +727,7 @@ def test_error_inesperado_muestra_una_pagina_propia(entorno, monkeypatch):
     monkeypatch.setattr(reporte_service, "informes_del_caso", lambda caso_id: 1 / 0)
     r = TestClient(entorno.app, client=("127.0.0.1", 50000), raise_server_exceptions=False,
                    cookies=c.cookies).get(f"/casos/{caso_id}")
-    assert r.status_code == 500 and "Error inesperado" in r.text and "terminal donde corre Sharur" in r.text
+    assert r.status_code == 500 and "Error inesperado" in r.text and "terminal donde corre Kestrel" in r.text
     assert "ZeroDivisionError" not in r.text and r.headers["cache-control"] == "no-store"
 
 
@@ -815,3 +815,9 @@ def test_consola_con_la_orden_vencida_no_fija_objetivo(entorno, capsys):
     db.close()
     assert "ACCIÓN BLOQUEADA" in capsys.readouterr().out and "expirado" in eventos(
         entorno, caso_id, TipoEvento.ACCION_RECHAZADA_GATING)[-1].descripcion
+
+
+def test_la_interfaz_se_llama_kestrel_cij(entorno):
+    for pagina in (entorno.cliente().get("/ingresar").text, ingresar(entorno, "secre").get("/casos").text):
+        assert 'Kestrel <span>CIJ</span>' in pagina and "· Kestrel</title>" in pagina
+        assert "Sharur" not in pagina and "SAIC" not in pagina

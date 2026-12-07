@@ -25,6 +25,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
+from app.cli import estilo
 from app.models.caso import Caso, EstadoCaso
 from app.models.dispositivo import Dispositivo, EstadoDispositivo
 from app.models.usuario import CasoOperador, RolUsuario
@@ -91,11 +92,11 @@ def elegir_objetivo(db: Session, caso: Caso, usuario, entrada=input) -> Optional
         raise auditoria_service.CasoCerrado(caso.id)
     objetivos = objetivos_del_caso(caso)
     if not objetivos:
-        print("[!] No hay equipos marcados como OBJETIVO. Hacé el triage en la web y volvé a abrir la consola.")
+        print(estilo.error("No hay equipos marcados como OBJETIVO. Hacé el triage en la web y volvé a abrir la consola."))
         return None
     if len(objetivos) == 1:
         elegido = objetivos[0]
-        print(f"[i] Objetivo del triage: {_descripcion(elegido)}")
+        print(estilo.info(f"Objetivo del triage: {_descripcion(elegido)}"))
     else:
         print("\nObjetivos definidos en el triage:")
         for n, d in enumerate(objetivos, 1):
@@ -118,7 +119,7 @@ def elegir_objetivo(db: Session, caso: Caso, usuario, entrada=input) -> Optional
     autorizado, motivo = gating_service.evaluar_gating(db, caso.id, usuario, elegido.identificador)
     db.commit()
     if not autorizado:
-        print(f"[!] ACCIÓN BLOQUEADA: {motivo}")
+        print(estilo.bloqueado(motivo, etiqueta="ACCIÓN BLOQUEADA"))
         return None
     return elegido.identificador
 
@@ -128,20 +129,20 @@ def bucle(db: Session, caso: Caso, usuario, entrada=input) -> None:
         _bucle(db, caso, usuario, entrada)
     except auditoria_service.CasoCerrado:
         db.rollback()
-        print("\n[!] El caso se cerró: su cadena está sellada y la consola termina.")
+        print("\n" + estilo.error("El caso se cerró: su cadena está sellada y la consola termina."))
 
 
 def _bucle(db: Session, caso: Caso, usuario, entrada) -> None:
     target = elegir_objetivo(db, caso, usuario, entrada)
     if target is None:
         return
-    print(f"\n[i] Objetivo fijado: {target}. Cada comando tiene que incluir esa IP.")
-    print("    'cambiar' para elegir otro objetivo, 'salir' para terminar.")
+    print("\n" + estilo.info(f"Objetivo fijado: {target}. Cada comando tiene que incluir esa IP."))
+    print("  " + estilo.pintar("'cambiar' elige otro objetivo · 'salir' termina", estilo.GRIS, estilo.TENUE))
     while True:
         try:
-            comando = entrada(f"\nkestrel({target})> ").strip()
+            comando = entrada(estilo.prompt(target)).strip()
         except KeyboardInterrupt:
-            print("\n[i] Usá 'salir' para terminar.")
+            print("\n" + estilo.info("Usá 'salir' para terminar."))
             continue
         except EOFError:   # Ctrl+D: como 'salir'
             print()
@@ -154,7 +155,7 @@ def _bucle(db: Session, caso: Caso, usuario, entrada) -> None:
             nuevo = elegir_objetivo(db, caso, usuario, entrada)
             if nuevo is not None:
                 target = nuevo
-                print(f"[i] Objetivo fijado: {target}.")
+                print(estilo.info(f"Objetivo fijado: {target}."))
             continue
         db.refresh(caso)
         if caso.estado != EstadoCaso.ABIERTO:
@@ -163,19 +164,18 @@ def _bucle(db: Session, caso: Caso, usuario, entrada) -> None:
             db, caso_id=caso.id, username=usuario.username, target_ip=target, comando_str=comando)
         db.commit()
         if res.status == "caso_cerrado":
-            print(f"\n[!] El caso se cerró mientras corría el comando. La salida quedó en "
-                  f"{res.ruta_evidencia or '(no se pudo guardar)'} (SHA-256 {res.evidencia_hash}), "
-                  "pero ya no entra en la cadena: el caso está sellado. La consola termina.")
+            print("\n" + estilo.error(
+                "El caso se cerró mientras corría el comando. La salida quedó en "
+                f"{res.ruta_evidencia or '(no se pudo guardar)'} (SHA-256 {res.evidencia_hash}), "
+                "pero ya no entra en la cadena: el caso está sellado. La consola termina."))
             return
         if res.status in ("comando_prohibido", "target_invalido"):
-            print(f"\n[!] BLOQUEADO: {res.motivo_rechazo}")
+            print("\n" + estilo.bloqueado(res.motivo_rechazo))
         elif res.status == "error" and not res.ejecutado:
-            print(f"\n[!] Error: {res.stderr}")
+            print("\n" + estilo.error(res.stderr))
         else:
-            print(f"\n[i] Comando terminado: {res.status} ({res.duracion_segundos:.1f} s) · "
-                  f"SHA-256 de la salida: {res.evidencia_hash}")
-            print(f"    Evidencia: {res.ruta_evidencia}" if res.ruta_evidencia else
-                  "    [!] No se pudo guardar el archivo de evidencia: el comando y su hash quedaron en la cadena.")
+            print(estilo.estado("Terminado", res.status, res.duracion_segundos,
+                                 res.evidencia_hash, res.ruta_evidencia))
 
 
 def main(argv=None) -> int:
@@ -189,25 +189,22 @@ def main(argv=None) -> int:
 
     # Cerrar la ventana de la terminal manda SIGHUP: así igual se borra la marca de consola abierta.
     signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))
-    print("=" * 60)
-    print(f"  KESTREL · CONSOLA LIBRE · caso #{args.caso}")
-    print("=" * 60)
     db = SessionLocal()
     try:
         usuario, caso = autenticar_operador(db, args.caso, args.usuario)
         if usuario is None:
-            print(f"[!] {caso}")
+            print(estilo.error(str(caso)))
             return _esperar_y_salir(1)
-        print(f"[+] {usuario.username}, operador del caso {caso.numero_causa}.")
+        print(estilo.encabezado(caso.id, caso.numero_causa, usuario.username))
         with consola_service.consola_en_uso(caso.id):
             bucle(db, caso, usuario)
-        print("\n[i] Consola cerrada.")
+        print("\n" + estilo.info("Consola cerrada."))
         return _esperar_y_salir(0)
     except KeyboardInterrupt:
-        print("\n[i] Consola cerrada.")
+        print("\n" + estilo.info("Consola cerrada."))
         return 0
     except Exception as exc:  # la terminal se cerraría sin mostrar nada
-        print(f"\n[!] Error: {exc}")
+        print("\n" + estilo.error(str(exc)))
         return _esperar_y_salir(1)
     finally:
         db.close()
